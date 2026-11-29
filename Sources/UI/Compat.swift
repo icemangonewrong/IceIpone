@@ -135,7 +135,9 @@ extension View {
     @ViewBuilder
     func refreshableCompat(_ action: @escaping @Sendable () async -> Void) -> some View {
         if #available(iOS 15.0, *) {
-            refreshable(action: action)
+            // Run the reload in its own task: if the list redraws while refreshing, iOS cancels the pull's task,
+            // which used to cancel the reload too and show "cancelled".
+            refreshable { await Task { await action() }.value }
         } else {
             self
         }

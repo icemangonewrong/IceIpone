@@ -135,7 +135,15 @@ struct LibraryGridView: View {
             total = page.total ?? (page.items.count < pageSize ? items.count : nil)
             error = nil
         } catch {
+            if isCancellation(error) { return }   // a reload that was replaced isn't an error
             self.error = error.localizedDescription
         }
     }
+}
+
+/// True for "the request was cancelled" (the screen moved on), which shouldn't be shown as an error.
+func isCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let u = error as? URLError, u.code == .cancelled { return true }
+    return (error as NSError).code == NSURLErrorCancelled
 }

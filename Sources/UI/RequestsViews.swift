@@ -160,6 +160,7 @@ struct RequestsView: View {
             }
             items = filled
         } catch {
+            if isCancellation(error) { return }
             self.error = error.localizedDescription
         }
     }

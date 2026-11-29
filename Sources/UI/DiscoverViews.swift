@@ -539,7 +539,7 @@ struct SeerrGridView: View {
             if next == 1 { total = res.total }
             if items.isEmpty { error = "Nothing here." }
         } catch {
-            if myGen == gen { self.error = error.localizedDescription }
+            if myGen == gen && !isCancellation(error) { self.error = error.localizedDescription }
         }
         if myGen == gen { loading = false }
     }

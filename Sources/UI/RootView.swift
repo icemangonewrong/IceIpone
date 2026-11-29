@@ -158,6 +158,7 @@ struct ServerPickerView: View {
             servers = try await app.client.servers()
             if servers.isEmpty { error = "No servers found on this Plex account." }
         } catch {
+            if isCancellation(error) { return }
             self.error = error.localizedDescription
         }
         loading = false
@@ -171,6 +172,7 @@ struct ServerPickerView: View {
             app.saveServer(saved)
             await app.refreshHome()
         } catch {
+            if isCancellation(error) { return }
             self.error = error.localizedDescription
         }
     }
