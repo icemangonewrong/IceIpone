@@ -237,7 +237,7 @@ struct RatingSource {
         }
         if let imdbID, !imdbID.isEmpty { openIMDb("name/\(imdbID)") }
         else if let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                let u = URL(string: "https://www.imdb.com/find/?q=\(q)&s=nm") { UIApplication.shared.open(u) }
+                let u = URL(string: "https://www.imdb.com/find/?q=\(q)&s=nm") { UIApplication.shared.open(u, options: [:], completionHandler: nil) }
     }
 }
 
