@@ -320,6 +320,10 @@ final class PlaybackManager: NSObject, ObservableObject {
         let watched = duration > 0 && t / duration > 0.9
         let c = client
         let refresh = !reportOnly
+        if duration > 0 {
+            let frac = watched ? -1 : (t / duration < 0.01 ? -1 : t / duration)
+            AppState.shared.stoppedWatching(key: item.ratingKey.value, at: frac)
+        }
         // Report in the background so the next video doesn't wait on these calls.
         Task {
             await c.reportTimeline(item: item, state: "stopped", timeMs: Int(t * 1000), durationMs: durMs)

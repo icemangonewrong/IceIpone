@@ -124,7 +124,8 @@ struct SeerrPoster: View {
                     .frame(width: width, height: width * 1.5)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlayCompat(alignment: .topLeading) {
-                        if let s = ratings.rating(e?.imdb) { IMDbBadge(score: s, size: width < 120 ? 10 : 11).padding(5) }
+                        PosterRating(source: RatingSource(kind: result.kind, tmdbID: result.id, imdbID: e?.imdb,
+                                                          title: result.title), size: width < 120 ? 10 : 11).padding(5)
                     }
                     .overlayCompat(alignment: .topTrailing) { StatusDot(mark: mark).padding(4) }
                 }
@@ -602,6 +603,7 @@ struct CastCard: View {
 }
 
 struct CastRowView: View {
+    @EnvironmentObject var app: AppState
     let people: [SeerrPerson]
     var title = "Cast"
 
@@ -612,8 +614,18 @@ struct CastRowView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 10) {
                         ForEach(people, id: \.uid) { p in
-                            NavigationLink(destination: PersonView(personID: p.id, name: p.name)) { CastCard(person: p) }
-                                .plainButton()
+                            VStack(alignment: .leading, spacing: 6) {
+                                NavigationLink(destination: PersonView(personID: p.id, name: p.name)) { CastCard(person: p) }
+                                    .plainButton()
+                                // Their IMDb page (in the IMDb app when it's installed)
+                                Button { openPersonIMDb(app, tmdbID: p.id, name: p.name) } label: {
+                                    Text("IMDb").font(.system(size: 10, weight: .heavy)).foregroundColor(.black)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(RoundedRectangle(cornerRadius: 3).fill(imdbYellow))
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                                .padding(.leading, 2)
+                            }
                         }
                     }
                 }
@@ -721,7 +733,11 @@ struct TitleView: View {
                 if let t = info?.tagline, !t.isEmpty {
                     Text(t).font(.caption.weight(.semibold)).foregroundColor(Color.ice).lineLimit(2)
                 }
-                Text(info?.result.title ?? result.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                // Title with a small Request button beside it (it used to be a big one under the header)
+                HStack(alignment: .center, spacing: 10) {
+                    Text(info?.result.title ?? result.title).font(.title2.bold()).fixedSize(horizontal: false, vertical: true)
+                    if let info { requestPill(info) }
+                }
                 Text(metaLine).font(.caption).foregroundColor(.secondary)
                 badges
             }
@@ -741,11 +757,8 @@ struct TitleView: View {
     private var badges: some View {
         HStack(spacing: 6) {
             if let c = info?.cert, !c.isEmpty { OutlineBadge(text: c) }
-            if let s = ratings.rating(info?.imdbID) ?? scores.imdb { IMDbBadge(score: s) }
-            if let rt = scores.rt {
-                Text("RT \(rt)%").font(.system(size: 11, weight: .bold)).padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.12)))
-            }
+            RatingRow(source: RatingSource(kind: info?.result.kind ?? result.kind, tmdbID: info?.result.id ?? result.id,
+                                           imdbID: info?.imdbID, title: info?.result.title ?? result.title), size: 11)
         }
     }
 
@@ -779,12 +792,7 @@ struct TitleView: View {
                 } else if info.result.kind == "movie" && (st == SeerrClient.pending || st == SeerrClient.processing) {
                     Label("Requested", systemImage: "clock.fill").foregroundColor(reqAmber).lineLimit(1)
                 } else if canRequest(info) {
-                    Button { send(info) } label: {
-                        Label(state == "working" ? "Requesting…" : "Request", systemImage: "plus")
-                            .font(.headline).lineLimit(1).frame(maxWidth: .infinity).padding(.vertical, 4)
-                    }
-                    .prominentButton()
-                    .disabled(state == "working" || (info.result.kind == "tv" && picked.isEmpty))
+                    if state == "working" { Text("Requesting…").font(.footnote).foregroundColor(.secondary) }
                 } else if info.result.kind == "tv" {
                     Text("Every season is in your library or requested.").font(.footnote).foregroundColor(.secondary)
                     Spacer(minLength: 0)
@@ -799,6 +807,23 @@ struct TitleView: View {
             }
             .largeControl()
             if let requestError { Text(requestError).font(.footnote).foregroundColor(.red) }
+        }
+    }
+
+    /// Small Request button beside the title.
+    @ViewBuilder
+    private func requestPill(_ info: SeerrTitle) -> some View {
+        if state != "done" && canRequest(info) {
+            let off = state == "working" || (info.result.kind == "tv" && picked.isEmpty)
+            Button { send(info) } label: {
+                Label(state == "working" ? "…" : "Request", systemImage: "plus")
+                    .font(.system(size: 13, weight: .bold)).lineLimit(1).fixedSize()
+                    .foregroundColor(off ? .secondary : .black)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Capsule().fill(off ? Color.white.opacity(0.15) : Color.ice))
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(off)
         }
     }
 
@@ -952,7 +977,7 @@ struct TitleView: View {
             if t.result.status == SeerrClient.available || t.result.status == SeerrClient.partial {
                 libItem = await findInLibrary(app, t.result)
             }
-            scores = await sr.scores(result.kind, result.id)
+            await RatingsStore.shared.load(result.kind, result.id, client: sr)
             recs = await sr.recommendations(result.kind, result.id)
         } catch {
             self.error = "Couldn't load from Seerr: \(error.localizedDescription)"

@@ -89,6 +89,7 @@ struct ItemRow: View {
 /// Poster tile. Tapping always opens the info page.
 struct ItemTile: View {
     @ObservedObject private var ratings = IMDbRatings.shared   // redraw when IMDb scores arrive
+    @ObservedObject private var appState = AppState.shared     // the spot just played, before Plex catches up
     let item: PlexItem
     let width: CGFloat
 
@@ -115,6 +116,12 @@ struct ItemTile: View {
         .frame(width: width)
     }
 
+    /// Where you stopped: the spot just played (right away, before Plex catches up) or Plex's.
+    private var shownProgress: Double? {
+        if let now = appState.progressNow[item.ratingKey.value] { return now < 0 ? nil : now }
+        return item.progress
+    }
+
     private var titleText: some View {
         Text(item.displayTitle).font(.caption.bold()).lineLimit(1).foregroundColor(.white)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,7 +135,7 @@ struct ItemTile: View {
     private var poster: some View {
             PosterImage(path: item.posterPath, width: width)
                 .overlayCompat(alignment: .bottom) {
-                    if let p = item.progress {
+                    if let p = shownProgress {
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Rectangle().fill(.black.opacity(0.6))
@@ -139,13 +146,13 @@ struct ItemTile: View {
                     }
                 }
                 .overlayCompat(alignment: .topLeading) {
-                    if item.type != "episode", let r = item.imdbRating {   // not on single episodes
-                        IMDbBadge(score: r, size: width < 120 ? 10 : 11).padding(5)
+                    if item.type != "episode" {   // not on single episodes
+                        PosterRating(source: RatingSource(item), size: width < 120 ? 10 : 11).padding(5)
                     }
                 }
                 .overlayCompat(alignment: .topTrailing) {
                     // Only for finished items; a rewatch in progress shows just the progress bar.
-                    if item.isWatched && item.progress == nil {
+                    if item.isWatched && shownProgress == nil {
                         Image(systemName: "checkmark.circle.fill")
                             .palette(.white, Color.ice)
                             .padding(4)

@@ -13,6 +13,8 @@ final class AppState: ObservableObject {
     @Published private(set) var server: SavedServer?
     @Published var sections: [PlexSection] = []
     @Published var continueWatching: [PlexItem] = []
+    /// Spot just played, by item key (0-1; -1 = finished), shown until Plex's Continue Watching has caught up.
+    @Published var progressNow: [String: Double] = [:]
     @Published var recent: [String: [PlexItem]] = [:]
     @Published var isLoading = false
     @Published var errorMessage: String?
@@ -201,6 +203,16 @@ final class AppState: ObservableObject {
             if (error as? URLError)?.code == .cancelled || error is CancellationError { return }
             // Only worth showing when there's nothing on screen yet.
             homeError = continueWatching.isEmpty && recent.isEmpty ? error.localizedDescription : nil
+        }
+    }
+
+    /// After watching: move the bar now, refresh, and again a few seconds later (Plex can take a moment).
+    func stoppedWatching(key: String, at fraction: Double) {
+        progressNow[key] = fraction
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            await refreshContinueWatching()
+            if progressNow[key] == fraction { progressNow[key] = nil }
         }
     }
 

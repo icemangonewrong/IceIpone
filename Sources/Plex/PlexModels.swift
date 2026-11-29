@@ -42,6 +42,7 @@ struct FlexDouble: Decodable, Hashable {
 struct PlexRatingEntry: Decodable, Hashable {
     let image: String?
     let value: FlexDouble?
+    let type: String?      // critic / audience
 }
 
 /// Plex sends some flags as true/false and others as 0/1. This accepts either.

@@ -144,7 +144,7 @@ struct PlayableDetailView: View {
                     }
                 }
                 MetaLine(item: d)
-                if let r = d.imdbRating { IMDbBadge(score: r, size: 12) }
+                RatingRow(source: RatingSource(d))
                 if let genres = d.Genre, !genres.isEmpty {
                     Text(genres.prefix(4).map(\.tag).joined(separator: " · "))
                         .font(.caption).foregroundColor(.secondary)
@@ -190,7 +190,7 @@ struct ShowDetailView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(d.title ?? "").font(.title.bold()).fixedSize(horizontal: false, vertical: true)
                             MetaLine(item: d, seasons: seasons.count)
-                            if let r = d.imdbRating { IMDbBadge(score: r, size: 12) }
+                            RatingRow(source: RatingSource(d))
                             if let genres = d.Genre, !genres.isEmpty {
                                 Text(genres.prefix(4).map(\.tag).joined(separator: " · "))
                                     .font(.caption).foregroundColor(.secondary)
@@ -239,7 +239,7 @@ struct ShowDetailView: View {
                                                 PosterImage(path: season.thumb ?? d.thumb, width: 105)
                                                     .overlayCompat(alignment: .topLeading) {
                                                         // Seasons have no score of their own: show the show's.
-                                                        if let r = d.imdbRating { IMDbBadge(score: r, size: 10).padding(4) }
+                                                        PosterRating(source: RatingSource(d), size: 10).padding(4)
                                                     }
                                                     .overlayCompat(alignment: .topTrailing) {
                                                         if season.isWatched {

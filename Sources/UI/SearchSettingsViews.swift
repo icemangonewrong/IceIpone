@@ -205,6 +205,7 @@ struct SettingsView: View {
 
             KeepVideoSection()
 
+            RatingsSettingsSection()
             Section(header: Text("Player"), footer: Text("When this is off, tapping the video just shows or hides the controls.")) {
                 Toggle("Pause when the screen is tapped", isOn: $app.tapToPause)
             }
