@@ -34,7 +34,7 @@ jobs:
 
       - name: Build app (no signing)
         run: |
-          set -o pipefail
+          set +e
           xcodebuild -project Ice.xcodeproj \
             -scheme Ice \
             -configuration Release \
@@ -43,7 +43,12 @@ jobs:
             -derivedDataPath build \
             -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee build.log | grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" || true
+            build > build.log 2>&1
+          status=$?
+          set -e
+          grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" build.log || true
+          # The build's own result decides: a failed build never gets packaged, even if old files exist.
+          if [ "$status" -ne 0 ]; then echo "xcodebuild failed (exit $status)"; exit "$status"; fi
           test -f build/Build/Products/Release-iphoneos/Ice.app/Ice && test -f build/Build/Products/Release-iphoneos/Ice.app/Info.plist
 
       # Turn compiler errors into GitHub annotations so they're readable without the full log.

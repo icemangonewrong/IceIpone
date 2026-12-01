@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Downloaded video kept on the phone until it's watched (like the Windows app).
 ///
@@ -25,11 +26,47 @@ enum VideoStore {
         return d
     }
 
+    /// Bump to start fresh when the saved format or its checks change.
+    static let version = "v3"
+
+    /// One folder per exact file: Plex server + rating key + size + the file's own Plex path (part id and the
+    /// file's timestamp), so a replaced file — even one of the same size — or the same key on another server
+    /// never reuses saved pieces.
+    static func folderName(key: String, size: Int64, file: String) -> String {
+        func h(_ s: String, _ n: Int) -> String {
+            SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined().prefix(n).description
+        }
+        return "\(key)-\(size)-\(h(serverID, 12))\(h(file, 10))\(version)"
+    }
+
+    /// The signed-in server (read from the saved settings, so any thread can ask).
+    static var serverID: String {
+        guard let data = UserDefaults.standard.data(forKey: "savedServer"),
+              let s = try? JSONDecoder().decode(SavedServer.self, from: data) else { return "local" }
+        return s.clientIdentifier
+    }
+
+    private static var cleanedOld = false
+    /// Folders saved by older builds (no server/file in the name, unchecked ranges): start those fresh.
+    private static func dropOldFormat() {
+        guard !cleanedOld else { return }
+        cleanedOld = true
+        let fm = FileManager.default
+        var n = 0
+        for d in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        where !d.lastPathComponent.hasSuffix(version) {
+            try? fm.removeItem(at: d)
+            n += 1
+        }
+        if n > 0 { IceLog.info("Saved video: removed \(n) copies saved by an older build") }
+    }
+
     /// The folder to keep this video in, or nil when keeping is off or another player already uses it.
-    static func claim(key: String, size: Int64) -> URL? {
+    static func claim(key: String, size: Int64, file: String) -> URL? {
         guard enabled else { return nil }
-        let name = "\(key)-\(size)"
+        let name = folderName(key: key, size: size, file: file)
         lock.lock(); defer { lock.unlock() }
+        dropOldFormat()
         guard !inUse.contains(name) else { return nil }
         inUse.insert(name)
         let d = root.appendingPathComponent(name, isDirectory: true)

@@ -65,6 +65,8 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var session: URLSession?
     private var task: URLSessionDataTask?
     private var taskStart: Int64 = 0
+    /// Last byte the current answer promises (from its Content-Range); nothing past it is stored.
+    private var taskEnd: Int64 = .max
     private var downloadPos: Int64 = 0
     private var paused = false          // download held because we're far enough ahead
     private var offline = false
@@ -118,7 +120,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             plan = p.filter { $0.start >= 0 && $0.start < size }.map { ($0.start, min($0.count, size - $0.start)) }
         }
 
-        if let key, let kept = VideoStore.claim(key: key, size: size) {
+        if let key, let kept = VideoStore.claim(key: key, size: size, file: remote.path) {
             dir = kept
             keeps = true
         } else {
@@ -515,6 +517,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         req.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
         req.timeoutInterval = 20
         taskStart = start
+        taskEnd = .max
         downloadPos = start
         let t = session.dataTask(with: req)
         task = t
@@ -602,21 +605,64 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard dataTask === task else { completionHandler(.cancel); return }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        // 206 = partial content as asked. 200 is only OK if we asked from the very beginning.
-        if code == 206 || (code == 200 && taskStart == 0) {
+        let http = response as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        let fullLength = http?.expectedContentLength ?? -1
+        let fullLengthOK = fullLength < 0 || fullLength == size
+        // 206 = partial content as asked, but only if its Content-Range says exactly where it starts (and the
+        // file is the size we expect): data written at the wrong place would end up in the saved video.
+        // 200 is only OK if we asked from the very beginning.
+        if code == 206, let r = Self.contentRange(http?.value(forHTTPHeaderField: "Content-Range")),
+           r.start == taskStart, r.end >= r.start, (r.total == nil || r.total == size), r.end < size {
+            taskEnd = r.end
+            completionHandler(.allow)
+        } else if code == 200 && taskStart == 0 && fullLengthOK {
+            taskEnd = size - 1
             completionHandler(.allow)
         } else {
+            if code == 206 {
+                IceLog.info("proxy: server sent the wrong part (\(http?.value(forHTTPHeaderField: "Content-Range") ?? "no Content-Range") for byte \(taskStart)); asking again")
+            }
             completionHandler(.cancel)
             task = nil
             scheduleRetry()
         }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    /// "bytes a-b/total" → (a, b, total); total is nil for "*".
+    static func contentRange(_ header: String?) -> (start: Int64, end: Int64, total: Int64?)? {
+        guard let h = header?.trimmingCharacters(in: .whitespaces), h.lowercased().hasPrefix("bytes ") else { return nil }
+        let rest = h.dropFirst(6)
+        let parts = rest.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        let range = parts[0].split(separator: "-", maxSplits: 1)
+        guard range.count == 2, let a = Int64(range[0]), let b = Int64(range[1]) else { return nil }
+        let total: Int64? = parts[1] == "*" ? nil : Int64(parts[1])
+        if parts[1] != "*" && total == nil { return nil }
+        return (a, b, total)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive incoming: Data) {
         guard dataTask === task, !stopped else { return }
+        var data = incoming
+        let room = taskEnd - downloadPos + 1
+        var reachedEnd = false
+        if room <= 0 {
+            data = Data()
+            reachedEnd = true
+        } else if Int64(data.count) >= room {
+            data = data.prefix(Int(room))          // never past what this answer promised
+            reachedEnd = true
+        }
         store(data, at: downloadPos)
         downloadPos += Int64(data.count)
+        if reachedEnd && downloadPos < size {
+            // The server sent a shorter part than asked (allowed) or more than it promised: carry on from the
+            // first missing byte with a new request.
+            task?.cancel()
+            task = nil
+            q.async { [weak self] in self?.resumeDownload() }
+        }
         lastDataAt = Date()
         speedBytes += Int64(data.count)
         winBytes += Int64(data.count)

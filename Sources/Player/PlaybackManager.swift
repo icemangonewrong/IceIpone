@@ -163,13 +163,21 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     // MARK: - Start / stop
 
+    private var playGen = 0
+
     /// Plays an item. Movies/episodes play directly; a show plays its next episode.
     func play(_ item: PlexItem, fromStart: Bool = false) async {
+        // Each start gets a number; a newer tap or closing the player makes older starts stop at their next
+        // step, so a slow older request can never take over from the newer one (or start after you closed it).
+        playGen &+= 1
+        let gen = playGen
         errorMessage = nil
         showPlayerUI = true
         var target = item
         if item.type == "show" {
-            guard let next = try? await client.nextEpisode(showKey: item.ratingKey.value) else {
+            let next = try? await client.nextEpisode(showKey: item.ratingKey.value)
+            guard gen == playGen else { return }
+            guard let next else {
                 errorMessage = "No episodes found."
                 return
             }
@@ -177,11 +185,12 @@ final class PlaybackManager: NSObject, ObservableObject {
         }
         // Always ask the server for the latest details: the list this came from may be minutes old, and its
         // resume point with it (that's what restarted videos a couple of minutes back).
-        if let fresh = try? await client.metadata(target.ratingKey.value) {
-            target = fresh
-        }
+        let fresh = try? await client.metadata(target.ratingKey.value)
+        guard gen == playGen else { return }
+        if let fresh { target = fresh }
 
         await stop(reportOnly: true)
+        guard gen == playGen else { return }
 
         guard let remote = client.directURL(for: target) else {
             errorMessage = "Couldn't find the file for this video."
@@ -244,7 +253,12 @@ final class PlaybackManager: NSObject, ObservableObject {
             let p = StreamProxy(remote: remote, size: size, duration: duration,
                                 aheadSeconds: Double(state.bufferMinutes * 60),
                                 container: target.container, key: target.ratingKey.value)
-            if let local = try? await p.start() {
+            let local = try? await p.start()
+            guard gen == playGen else {
+                DispatchQueue.global(qos: .utility).async { p.stop() }   // superseded while starting
+                return
+            }
+            if let local {
                 proxy = p
                 url = local
             } else {
@@ -269,6 +283,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Stops playback and saves the position to Plex.
     func stop(reportOnly: Bool = false) async {
         if !reportOnly {
+            playGen &+= 1          // closing the player cancels any start still on its way
             showPlayerUI = false
             resetZoom()
             if let w = warmed {
