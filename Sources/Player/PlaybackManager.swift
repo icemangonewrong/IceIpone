@@ -289,6 +289,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     func stop(reportOnly: Bool = false) async {
         if !reportOnly {
             playGen &+= 1          // closing the player cancels any start still on its way
+            warmGen &+= 1          // ...and any warm-up still starting
             showPlayerUI = false
             resetZoom()
             if let w = warmed {
@@ -638,6 +639,16 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Every second: buffer readout, buffering spinner, signal status.
     private func watchdogTick() {
         guard isActive else { return }
+        if let p = proxy, p.storageFailed, castDevice == nil, let item = current, let direct = client.directURL(for: item) {
+            // The phone can't save the video (full?), and the relay can only play what it saved: carry on
+            // streaming straight from Plex at the same spot.
+            IceLog.info("Phone storage failed while saving the video: playing straight from Plex instead")
+            proxy = nil
+            DispatchQueue.global(qos: .utility).async { p.stop() }
+            mediaURL = direct
+            restartVLC(now: true, why: "phone storage full")
+            return
+        }
         if castDevice != nil {
             if castFromCache, let snap = proxy?.snapshot() {
                 bufferedAhead = Double(snap.bufferedBytes) / snap.bytesPerSecond

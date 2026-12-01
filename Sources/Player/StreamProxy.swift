@@ -459,9 +459,13 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                         chunks[ci] = nil
                         if writeChunk == ci { try? writeHandle?.close(); writeHandle = nil; writeChunk = -1 }
                         try? FileManager.default.removeItem(at: chunkURL(ci))
+                        writeFailures += 1
                         if !loggedWriteFail {
                             loggedWriteFail = true
-                            IceLog.info("proxy: couldn't save to the phone (full?); playing from the connection only")
+                            IceLog.info("proxy: couldn't save to the phone (full or a disk error)")
+                        }
+                        if writeFailures >= 3 {
+                            failLock.lock(); _storageFailed = true; failLock.unlock()
                         }
                     }
                 }
@@ -472,6 +476,15 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     }
 
     private var loggedWriteFail = false
+    private var writeFailures = 0
+    private let failLock = NSLock()
+    private var _storageFailed = false
+    /// The phone keeps refusing to save (full or a disk error). This relay only plays from what it saves,
+    /// so the player switches to streaming straight from Plex (PlaybackManager watches this).
+    var storageFailed: Bool {
+        failLock.lock(); defer { failLock.unlock() }
+        return _storageFailed
+    }
 
     /// True only if every byte was written.
     private func append(_ data: Data, toChunk ci: Int64) -> Bool {
