@@ -21,6 +21,8 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     private let q = DispatchQueue(label: "carplex.proxy")
     private let remote: URL
+    /// The exact file this proxy loads (its Plex path: part id + file timestamp), to match preloads against.
+    var filePath: String { remote.path }
     private let size: Int64
     fileprivate let mime: String
     let bytesPerSecond: Double
@@ -449,8 +451,19 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                 // Skip any part we already have, append the rest.
                 let skip = Int(max(have - within, 0))
                 if within <= have {
-                    append(data.subdata(in: (idx + skip)..<(idx + n)), toChunk: ci)
-                    chunks[ci] = within + Int64(n)
+                    if append(data.subdata(in: (idx + skip)..<(idx + n)), toChunk: ci) {
+                        chunks[ci] = within + Int64(n)      // only once it's really on disk
+                    } else {
+                        // Couldn't write (phone full, disk error): forget this piece entirely so nothing ever
+                        // reads bytes that aren't there; it's downloaded again when needed.
+                        chunks[ci] = nil
+                        if writeChunk == ci { try? writeHandle?.close(); writeHandle = nil; writeChunk = -1 }
+                        try? FileManager.default.removeItem(at: chunkURL(ci))
+                        if !loggedWriteFail {
+                            loggedWriteFail = true
+                            IceLog.info("proxy: couldn't save to the phone (full?); playing from the connection only")
+                        }
+                    }
                 }
             }
             off += Int64(n)
@@ -458,7 +471,10 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         }
     }
 
-    private func append(_ data: Data, toChunk ci: Int64) {
+    private var loggedWriteFail = false
+
+    /// True only if every byte was written.
+    private func append(_ data: Data, toChunk ci: Int64) -> Bool {
         if writeChunk != ci || writeHandle == nil {
             try? writeHandle?.close()
             let url = chunkURL(ci)
@@ -468,13 +484,15 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             writeHandle = try? FileHandle(forWritingTo: url)
             writeChunk = ci
         }
-        guard let h = writeHandle else { return }
+        guard let h = writeHandle else { return false }
         do {
             _ = try h.seekToEnd()
             try h.write(contentsOf: data)
+            return true
         } catch {
             try? h.close()
             writeHandle = nil
+            return false
         }
     }
 
@@ -608,12 +626,12 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         let http = response as? HTTPURLResponse
         let code = http?.statusCode ?? 0
         let fullLength = http?.expectedContentLength ?? -1
-        let fullLengthOK = fullLength < 0 || fullLength == size
+        let fullLengthOK = fullLength == size
         // 206 = partial content as asked, but only if its Content-Range says exactly where it starts (and the
         // file is the size we expect): data written at the wrong place would end up in the saved video.
         // 200 is only OK if we asked from the very beginning.
         if code == 206, let r = Self.contentRange(http?.value(forHTTPHeaderField: "Content-Range")),
-           r.start == taskStart, r.end >= r.start, (r.total == nil || r.total == size), r.end < size {
+           r.start == taskStart, r.end >= r.start, r.total == size, r.end < size {
             taskEnd = r.end
             completionHandler(.allow)
         } else if code == 200 && taskStart == 0 && fullLengthOK {

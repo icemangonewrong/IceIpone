@@ -171,6 +171,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         // step, so a slow older request can never take over from the newer one (or start after you closed it).
         playGen &+= 1
         let gen = playGen
+        warmGen &+= 1          // a warm-up still on its way is no longer wanted once Play is tapped
         errorMessage = nil
         showPlayerUI = true
         var target = item
@@ -227,7 +228,11 @@ final class PlaybackManager: NSObject, ObservableObject {
         // Route through the on-phone cache when we know the file size (almost always).
         var url = remote
         var fromInfoPage = false
-        if preload?.key != target.ratingKey.value, let w = warmed, w.key == target.ratingKey.value {
+        // A warmed/preloaded video is only used if it's the very same file the fresh details point to (same
+        // server address path: part id + file timestamp); a replaced file starts fresh.
+        let file = remote.path
+        if preload?.key != target.ratingKey.value, let w = warmed, w.key == target.ratingKey.value,
+           w.proxy.filePath == file {
             // Warmed up from its info page.
             warmed = nil
             preload = w
@@ -236,7 +241,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             warmed = nil
             DispatchQueue.global(qos: .utility).async { w.proxy.stop() }
         }
-        if let pre = preload, pre.key == target.ratingKey.value {
+        if let pre = preload, pre.key == target.ratingKey.value, pre.proxy.filePath == file {
             // Already preloaded: start from what's on the phone.
             preload = nil
             pre.proxy.promote()
@@ -694,8 +699,11 @@ final class PlaybackManager: NSObject, ObservableObject {
                             container: item.container, preloadSeconds: 10, preloadAt: at,
                             key: item.ratingKey.value)
         warmedAt = at
+        warmGen &+= 1
+        let gen = warmGen
         Task {
-            guard let local = try? await p.start() else {
+            let local = try? await p.start()
+            guard gen == warmGen, let local else {     // a newer warm-up took over meanwhile (or it failed)
                 DispatchQueue.global(qos: .utility).async { p.stop() }
                 return
             }
@@ -706,6 +714,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     private var preloadedExtras: (String, PlexItem, PlexItem?)?
+    private var warmGen = 0
 
     /// With 5 minutes or less left, fetch the first ~20 s of the next episode so it starts at once.
     /// Only while this episode has a comfortable cushion loaded, so it never stalls the one you're watching.
