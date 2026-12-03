@@ -1561,14 +1561,13 @@ final class PlaybackManager: NSObject, ObservableObject {
             Task { @MainActor in self?.skip(-10) }
             return .success
         }
-        c.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.playNext() }
-            return .success
-        }
-        c.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.previous() }
-            return .success
-        }
+        // The lock screen shows track buttons (>> <<) instead of the 10-second ones whenever next/previous
+        // track are on, so they're switched off: the lock screen (and the steering wheel) get back/forward
+        // 10 s. Next episode stays on the player screen and Up Next.
+        c.nextTrackCommand.isEnabled = false
+        c.previousTrackCommand.isEnabled = false
+        c.skipForwardCommand.isEnabled = true
+        c.skipBackwardCommand.isEnabled = true
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             Task { @MainActor in self?.seek(to: e.positionTime) }
