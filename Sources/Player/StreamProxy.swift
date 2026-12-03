@@ -57,6 +57,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         var pos: Int64
         let end: Int64          // exclusive
         var sending = false
+        var lastProgress = Date()   // last time bytes went out on this connection
         init(conn: NWConnection, pos: Int64, end: Int64) { self.conn = conn; self.pos = pos; self.end = end }
     }
     private var jobs: [ObjectIdentifier: Job] = [:]
@@ -212,7 +213,17 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         let t = DispatchSource.makeTimerSource(queue: q)
         t.schedule(deadline: .now() + 2, repeating: 2)
         t.setEventHandler { [weak self] in
-            guard let self, !self.stopped, let task = self.task, !self.paused, !self.preloading else { return }
+            guard let self, !self.stopped else { return }
+            // Safety net: download stopped because it was far enough ahead, and the player has since used it
+            // up past 90% of the limit: start it again (whichever connection is reading).
+            if self.task == nil, !self.retryPending, !self.preloading, !self.offline {
+                if let a = self.activeJob, let j = self.jobs[a] { self.readPos = j.pos }
+                if self.readPos < self.size, self.available(from: self.readPos) < self.aheadLimit * 9 / 10 {
+                    self.runDownload(from: self.readPos)
+                    return
+                }
+            }
+            guard let task = self.task, !self.paused, !self.preloading else { return }
             // Still getting data, but slowly: a long download over cellular can slow to a trickle
             // (1 Mbps, then 0.3) while a fresh connection gets full speed. Over 20 s at under half the
             // video's rate while short of the load-ahead target: reconnect (at most every 30 s).
@@ -886,6 +897,17 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                 return
             }
             job.pos += Int64(data.count)
+            job.lastProgress = Date()
+            // The TV may open a new connection and simply stop reading the old one (which stays open). The
+            // download only follows the "active" connection, so it would never restart and the video ran dry
+            // (Dec 2: paused after ~5 min loaded ahead). A connection that's moving takes over from one that's
+            // gone quiet.
+            if id != self.activeJob {
+                let cur = self.activeJob.flatMap { self.jobs[$0] }
+                if cur == nil || Date().timeIntervalSince(cur!.lastProgress) > 5 {
+                    self.activeJob = id
+                }
+            }
             if id == self.activeJob {
                 self.readPos = job.pos
                 self.trim()
