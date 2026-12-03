@@ -162,14 +162,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     func start() async throws -> URL {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let opQueue = OperationQueue()
-        opQueue.maxConcurrentOperationCount = 1
-        opQueue.underlyingQueue = q
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.waitsForConnectivity = false
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        session = URLSession(configuration: cfg, delegate: self, delegateQueue: opQueue)
+        session = makeSession()
 
         let url = try await listen()
         let mon = NWPathMonitor()
@@ -205,6 +198,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             IceLog.info("proxy: connection is back (\(kinds.joined(separator: ", "))); loading again")
             self.task?.cancel()
             self.task = nil
+            self.freshSession("network changed")
             self.retryPending = false
             self.resumeDownload()
         }
@@ -232,12 +226,10 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                self.downloadPos - self.readPos < self.aheadLimit * 9 / 10 {
                 let rate = Double(self.winBytes) / span
                 if rate < self.bytesPerSecond / 2 {
-                    IceLog.info(String(format: "proxy: loading slowly (%.1f Mbps, video needs %.1f); opening a fresh connection",
+                    IceLog.info(String(format: "proxy: loading slowly (%.1f Mbps, video needs %.1f); trying a fresh connection alongside",
                                        rate * 8 / 1_000_000, self.bytesPerSecond * 8 / 1_000_000))
                     self.lastSlowRestart = Date()
-                    task.cancel()
-                    self.task = nil
-                    self.runDownload(from: self.readPos)
+                    self.probeFreshConnection(currentRate: rate)
                     return
                 }
             }
@@ -245,6 +237,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             IceLog.info("proxy: download got nothing for 10 s; starting it again")
             task.cancel()
             self.task = nil
+            self.freshSession("nothing came back")
             if !self.offline { self.offlineSince = Date() }
             self.offline = true
             self.scheduleRetry()
@@ -638,6 +631,66 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var winBytes: Int64 = 0      // bytes on the current connection, for the slow-connection check
     private var winStart = Date()
     private var lastSlowRestart = Date.distantPast
+    private var probing = false
+
+    private static func config(timeout: TimeInterval) -> URLSessionConfiguration {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        return cfg
+    }
+
+    private func makeSession() -> URLSession {
+        let opQueue = OperationQueue()
+        opQueue.maxConcurrentOperationCount = 1
+        opQueue.underlyingQueue = q
+        return URLSession(configuration: Self.config(timeout: 20), delegate: self, delegateQueue: opQueue)
+    }
+
+    /// Throws away every open connection and starts a new set. A connection pool kept across a network change
+    /// can keep handing out a connection that's dead inside the VPN tunnel (no error, just no data), so every
+    /// retry got nothing until the VPN was switched off and on. New connections go through the tunnel as it is now.
+    private func freshSession(_ why: String) {
+        guard !stopped else { return }
+        let old = session
+        session = makeSession()
+        old?.invalidateAndCancel()
+        IceLog.info("proxy: new connections (\(why))")
+    }
+
+    /// The download is crawling: try a brand-new connection on the side first (512 KB). Only if it is clearly
+    /// faster does the download move over; otherwise the slow one keeps going (a slow connection beats none).
+    private func probeFreshConnection(currentRate: Double) {
+        guard !probing, !stopped, downloadPos < size else { return }
+        probing = true
+        let ps = URLSession(configuration: Self.config(timeout: 8))
+        var req = URLRequest(url: remote)
+        let a = downloadPos, b = min(size - 1, downloadPos + 524_287)
+        req.setValue("bytes=\(a)-\(b)", forHTTPHeaderField: "Range")
+        let t0 = Date()
+        ps.dataTask(with: req) { [weak self] data, _, err in
+            ps.finishTasksAndInvalidate()
+            guard let self else { return }
+            self.q.async {
+                self.probing = false
+                guard !self.stopped else { return }
+                let got = Double(data?.count ?? 0)
+                let rate = got / max(Date().timeIntervalSince(t0), 0.05)
+                if err == nil, got >= Double(b - a + 1) / 2, rate > currentRate * 1.5 {
+                    IceLog.info(String(format: "proxy: a fresh connection is faster (%.1f vs %.1f Mbps); switching",
+                                       rate * 8 / 1_000_000, currentRate * 8 / 1_000_000))
+                    self.freshSession("faster connection found")
+                    self.task?.cancel()
+                    self.task = nil
+                    self.runDownload(from: self.readPos)
+                } else {
+                    IceLog.info("proxy: a fresh connection wasn't faster; keeping the slow one going")
+                }
+            }
+        }.resume()
+    }
     /// Casting: hide the file's subtitle tracks from the screen (MKV only; see subtitleTypeOffsets).
     private var hideSubtitles = false
     var loggedHiddenCount = -1

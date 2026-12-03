@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 enum PlexError: LocalizedError {
     case notSignedIn
@@ -26,15 +27,54 @@ final class PlexClient {
     /// Called when we fail over to a different server address, so it can be saved.
     var onServerURLChanged: ((SavedServer) -> Void)?
 
-    private let session: URLSession = {
-        let cfg = URLSessionConfiguration.default
+    // Requests to Plex (lists, details, progress). Rebuilt with brand-new connections whenever the phone's network
+    // changes or a request times out: an old pooled connection can be dead inside the VPN tunnel and just hang,
+    // so nothing would play until the VPN was switched off and on.
+    private static func makeSession() -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 15
         cfg.waitsForConnectivity = false
+        cfg.urlCache = nil
         return URLSession(configuration: cfg)
-    }()
+    }
+    private var _session = PlexClient.makeSession()
+    private var sessionStale = false
+    private let sessionLock = NSLock()
+    private let netMonitor = NWPathMonitor()
+    private var lastPath: String?
+
+    private var session: URLSession {
+        sessionLock.lock(); defer { sessionLock.unlock() }
+        if sessionStale {
+            let old = _session
+            _session = Self.makeSession()
+            sessionStale = false
+            old.finishTasksAndInvalidate()
+        }
+        return _session
+    }
+
+    /// Next request opens new connections.
+    func freshConnections() {
+        sessionLock.lock(); sessionStale = true; sessionLock.unlock()
+    }
+
+    private func watchNetwork() {
+        netMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let sig = "\(path.status)-" + path.availableInterfaces.map(\.name).joined(separator: ",")
+            self.sessionLock.lock()
+            let changed = self.lastPath != nil && self.lastPath != sig
+            self.lastPath = sig
+            if changed { self.sessionStale = true }
+            self.sessionLock.unlock()
+        }
+        netMonitor.start(queue: DispatchQueue(label: "plex.net"))
+    }
 
     init(clientIdentifier: String) {
         self.clientIdentifier = clientIdentifier
+        watchNetwork()
     }
 
     // MARK: - Headers
@@ -62,7 +102,17 @@ final class PlexClient {
     }
 
     private func send(_ req: URLRequest) async throws -> Data {
-        let (data, resp) = try await session.dataCompat(for: req)
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await session.dataCompat(for: req)
+        } catch {
+            if let e = error as? URLError, [.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                                            .notConnectedToInternet].contains(e.code) {
+                freshConnections()
+            }
+            throw error
+        }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw PlexError.badResponse(http.statusCode)
         }
