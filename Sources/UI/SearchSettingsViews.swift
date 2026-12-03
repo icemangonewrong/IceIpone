@@ -155,6 +155,7 @@ struct SearchRow: View {
 }
 
 struct SettingsView: View {
+    @AppStorage("wheelTest") private var wheelTest = false
     @EnvironmentObject var app: AppState
     @State private var crashNote: String? = CrashNote.last
 
@@ -233,6 +234,11 @@ struct SettingsView: View {
 
             Section(header: Text("Car screen"), footer: Text("Applies when video shows on the CarPlay screen. Uses your location to tell when the vehicle is moving.")) {
                 Toggle("Pause video when moving", isOn: $app.pauseWhenMoving)
+            }
+
+            Section(header: Text("Steering wheel test"), footer: Text("While on, every button signal the car or lock screen sends is written to the log (tap, hold and release) and the episode buttons only log instead of switching episodes. Start a video, press and hold each wheel button once, then share the log. Turn it off afterwards.")) {
+                Toggle("Log every wheel button", isOn: $wheelTest)
+                    .onChange(of: wheelTest) { _ in PlaybackManager.shared.applyRemoteMode() }
             }
 
             Section {

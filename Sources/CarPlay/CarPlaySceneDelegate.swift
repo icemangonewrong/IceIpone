@@ -393,6 +393,34 @@ extension CarPlaySceneDelegate: CPMapTemplateDelegate {
 
 final class CarVideoViewController: UIViewController {
     private let idleLabel = UILabel()
+
+    // Steering wheel test: knob / touchpad / arrow presses the car sends to the CarPlay screen.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if PlaybackManager.wheelTest {
+            for p in presses { IceLog.info("WHEEL: car screen press \(Self.pressName(p)) starts") }
+        }
+        super.pressesBegan(presses, with: event)
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if PlaybackManager.wheelTest {
+            for p in presses { IceLog.info("WHEEL: car screen press \(Self.pressName(p)) ends") }
+        }
+        super.pressesEnded(presses, with: event)
+    }
+
+    private static func pressName(_ p: UIPress) -> String {
+        switch p.type {
+        case .upArrow: return "up"
+        case .downArrow: return "down"
+        case .leftArrow: return "left"
+        case .rightArrow: return "right"
+        case .select: return "select"
+        case .menu: return "menu/back"
+        case .playPause: return "play/pause"
+        default: return "type \(p.type.rawValue)\(p.key.map { " key " + $0.charactersIgnoringModifiers } ?? "")"
+        }
+    }
     // Bottom strip: title, time and progress (can't be tapped; the buttons live in the top bar).
     private let strip = UIView()
     private let stripTitle = UILabel()

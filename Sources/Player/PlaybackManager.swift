@@ -1537,42 +1537,125 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     // MARK: - Lock screen / steering wheel controls
 
+    static var wheelTest: Bool { UserDefaults.standard.bool(forKey: "wheelTest") }
+
+    /// Writes one wheel/lock-screen signal to the log while the steering wheel test is on.
+    private func logRemote(_ name: String, _ detail: String = "") {
+        guard Self.wheelTest else { return }
+        IceLog.info("WHEEL: \(name)\(detail.isEmpty ? "" : " (" + detail + ")")")
+    }
+
+    /// Normal: lock screen and wheel get back/forward 10 s (track buttons off, or iOS shows those instead).
+    /// Wheel test: every command is on so whatever the car can send shows up in the log.
+    func applyRemoteMode() {
+        let c = MPRemoteCommandCenter.shared()
+        let test = Self.wheelTest
+        c.nextTrackCommand.isEnabled = test
+        c.previousTrackCommand.isEnabled = test
+        c.skipForwardCommand.isEnabled = true
+        c.skipBackwardCommand.isEnabled = true
+        for cmd in [c.seekForwardCommand, c.seekBackwardCommand, c.stopCommand, c.changePlaybackRateCommand,
+                    c.changeRepeatModeCommand, c.changeShuffleModeCommand, c.likeCommand, c.dislikeCommand,
+                    c.bookmarkCommand, c.enableLanguageOptionCommand, c.disableLanguageOptionCommand, c.ratingCommand] {
+            cmd.isEnabled = test
+        }
+        if test { IceLog.info("WHEEL: test on — press and hold each steering wheel button once") }
+    }
+
     private func setupRemoteCommands() {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.wantsPlay == false { self?.togglePlayPause() } }
+            Task { @MainActor in
+                self?.logRemote("play")
+                if self?.wantsPlay == false { self?.togglePlayPause() }
+            }
             return .success
         }
         c.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in if self?.wantsPlay == true { self?.togglePlayPause() } }
+            Task { @MainActor in
+                self?.logRemote("pause")
+                if self?.wantsPlay == true { self?.togglePlayPause() }
+            }
             return .success
         }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.togglePlayPause() }
+            Task { @MainActor in
+                self?.logRemote("play/pause")
+                self?.togglePlayPause()
+            }
             return .success
         }
         c.skipForwardCommand.preferredIntervals = [10]
-        c.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(10) }
+        c.skipForwardCommand.addTarget { [weak self] e in
+            let n = (e as? MPSkipIntervalCommandEvent)?.interval ?? 10
+            Task { @MainActor in
+                self?.logRemote("skip forward", "\(Int(n)) s")
+                self?.skip(10)
+            }
             return .success
         }
         c.skipBackwardCommand.preferredIntervals = [10]
-        c.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skip(-10) }
+        c.skipBackwardCommand.addTarget { [weak self] e in
+            let n = (e as? MPSkipIntervalCommandEvent)?.interval ?? 10
+            Task { @MainActor in
+                self?.logRemote("skip back", "\(Int(n)) s")
+                self?.skip(-10)
+            }
             return .success
         }
-        // The lock screen shows track buttons (>> <<) instead of the 10-second ones whenever next/previous
-        // track are on, so they're switched off: the lock screen (and the steering wheel) get back/forward
-        // 10 s. Next episode stays on the player screen and Up Next.
-        c.nextTrackCommand.isEnabled = false
-        c.previousTrackCommand.isEnabled = false
-        c.skipForwardCommand.isEnabled = true
-        c.skipBackwardCommand.isEnabled = true
+        // Episode buttons: off normally (see applyRemoteMode). In the test they only log.
+        c.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.logRemote("next track")
+                if !PlaybackManager.wheelTest { self?.playNext() }
+            }
+            return .success
+        }
+        c.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.logRemote("previous track")
+                if !PlaybackManager.wheelTest { self?.previous() }
+            }
+            return .success
+        }
+        // Holding a button (if the car sends it): only logged for now.
+        c.seekForwardCommand.addTarget { [weak self] e in
+            let t = (e as? MPSeekCommandEvent)?.type == .beginSeeking ? "hold starts" : "hold ends"
+            Task { @MainActor in self?.logRemote("seek forward", t) }
+            return .success
+        }
+        c.seekBackwardCommand.addTarget { [weak self] e in
+            let t = (e as? MPSeekCommandEvent)?.type == .beginSeeking ? "hold starts" : "hold ends"
+            Task { @MainActor in self?.logRemote("seek back", t) }
+            return .success
+        }
+        let simple: [(MPRemoteCommand, String)] = [
+            (c.stopCommand, "stop"), (c.changeRepeatModeCommand, "repeat"), (c.changeShuffleModeCommand, "shuffle"),
+            (c.likeCommand, "like"), (c.dislikeCommand, "dislike"), (c.bookmarkCommand, "bookmark"),
+            (c.enableLanguageOptionCommand, "language on"), (c.disableLanguageOptionCommand, "language off"),
+            (c.ratingCommand, "rating"),
+        ]
+        for (cmd, name) in simple {
+            cmd.addTarget { [weak self] _ in
+                Task { @MainActor in self?.logRemote(name) }
+                return .success
+            }
+        }
+        c.changePlaybackRateCommand.supportedPlaybackRates = [0.5, 1.0, 1.5, 2.0]
+        c.changePlaybackRateCommand.addTarget { [weak self] e in
+            let r = (e as? MPChangePlaybackRateCommandEvent)?.playbackRate ?? 0
+            Task { @MainActor in self?.logRemote("speed", "\(r)") }
+            return .success
+        }
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(to: e.positionTime) }
+            Task { @MainActor in
+                self?.logRemote("jump to", "\(Int(e.positionTime)) s")
+                self?.seek(to: e.positionTime)
+            }
             return .success
         }
+        applyRemoteMode()
     }
 
     private func updateNowPlaying() {
