@@ -26,6 +26,9 @@ struct DownloadEntry: Codable, Identifiable, Equatable {
     var received: Int64
     var note: String?
     var added: Date
+    /// Where it last broke off, and how many times in a row at about that spot (a damaged file on the server).
+    var failPos: Int64?
+    var failCount: Int?
 
     var fraction: Double { size > 0 ? min(Double(received) / Double(size), 1) : 0 }
     var fileName: String { "\(key).\(container ?? "mkv")" }
@@ -197,6 +200,8 @@ final class Downloads: NSObject, ObservableObject {
         guard let i = entries.firstIndex(where: { $0.key == key }) else { return }
         entries[i].state = .queued
         entries[i].note = nil
+        entries[i].failPos = nil
+        entries[i].failCount = nil
         retryAt = nil
         save()
         pump()
@@ -286,6 +291,31 @@ final class Downloads: NSObject, ObservableObject {
                 try? FileManager.default.removeItem(at: staged)
             }
         }
+        if !moved, let n = note, n.hasPrefix("Plex answered 5") {
+            // A server error for this file: try again later; 5 in a row at the same spot = damaged.
+            let pos = entries[i].received
+            if let p = entries[i].failPos, abs(p - pos) < 4_000_000 {
+                entries[i].failCount = (entries[i].failCount ?? 1) + 1
+            } else {
+                entries[i].failPos = pos
+                entries[i].failCount = 1
+            }
+            currentTask = nil; currentKey = nil; currentID = nil
+            if (entries[i].failCount ?? 0) < 5 {
+                entries[i].state = .queued
+                entries[i].note = "Plex had a problem with this file; trying again"
+                retryAt = Date().addingTimeInterval(30)
+                save()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 31) { [weak self] in self?.retryAt = nil; self?.pump() }
+                return
+            }
+            entries[i].state = .failed
+            entries[i].note = "Failed – file damaged on the server (\(n))"
+            IceLog.info("Download: \(describe(entries[i])) failed 5 times (\(n)); marked damaged, next in line")
+            save()
+            pump()
+            return
+        }
         if moved {
             entries[i].state = .done
             entries[i].received = entries[i].size
@@ -308,6 +338,31 @@ final class Downloads: NSObject, ObservableObject {
             return     // removed by you
         }
         if let resumeData { try? resumeData.write(to: Self.resumeFile(key)) }
+        // Broke off mid-download while the phone had a connection, at the same spot again and again: the file
+        // is damaged on the server (missing articles). After 5 times it's marked failed so it doesn't hold up
+        // the line. Losing service never counts.
+        let offline: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost,
+                                           .dnsLookupFailed, .internationalRoamingOff, .dataNotAllowed,
+                                           .callIsActive, .timedOut]
+        let code = (error as? URLError)?.code
+        if let code, !offline.contains(code) {
+            let pos = entries[i].received
+            if let p = entries[i].failPos, abs(p - pos) < 4_000_000 {
+                entries[i].failCount = (entries[i].failCount ?? 1) + 1
+            } else {
+                entries[i].failPos = pos
+                entries[i].failCount = 1
+            }
+            if (entries[i].failCount ?? 0) >= 5 {
+                entries[i].state = .failed
+                entries[i].note = "Failed – file damaged on the server (stops at \(byteString(pos)))"
+                IceLog.info("Download: \(describe(entries[i])) keeps stopping at \(byteString(pos)); marked damaged, next in line")
+                try? FileManager.default.removeItem(at: Self.resumeFile(key))
+                save()
+                pump()
+                return
+            }
+        }
         // No connection / dropped: stays first in line and tries again in 30 s, from where it stopped.
         entries[i].state = .queued
         entries[i].note = "Waiting for a connection"

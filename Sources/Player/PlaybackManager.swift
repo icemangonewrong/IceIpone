@@ -106,6 +106,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     private var castSawPlaying = false
     private var castStartedAt = Date()
     private var castCompatible = false     // sending Plex's converted stream instead of the original file
+    private var castStartRetries = 0
     private var castBase: Double = 0       // the converted stream starts here, so the screen's 0:00 is this
     private var castSession = ""
     private var castPendingSeek: Double?
@@ -316,6 +317,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         if castDevice != nil {
             wantsPlay = true
             castRestarts = 0
+            castStartRetries = 0
             castRecoveries = 0
             if current?.ratingKey.value != castSubtitlesKey { castSubtitlesOn = false }
             startCast(at: resume)
@@ -1205,6 +1207,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         castingTo = dev.name
         wantsPlay = true
         castRestarts = 0
+        castStartRetries = 0
         castRecoveries = 0
         // Let go of the sound so the screen's app can play it.
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -1289,7 +1292,8 @@ final class PlaybackManager: NSObject, ObservableObject {
             } catch {
                 guard gen == castGeneration else { return }
                 IceLog.info("CAST: \(dev.name) refused the video: \(error.localizedDescription)")
-                if !compatible { startCast(at: seconds, compatible: true) } else { castFailed("\(dev.name) didn't take the video. \(error.localizedDescription)") }
+                // No converted-stream fallback: transcoding is off on the server, so it couldn't work.
+                castFailed("\(dev.name) didn't take the video. \(error.localizedDescription)")
             }
         }
         castPoll?.invalidate()
@@ -1387,15 +1391,17 @@ final class PlaybackManager: NSObject, ObservableObject {
             break
         }
 
-        // Never got going: try the converted stream (CarTV may not play this file as it is), then give up.
+        // Never got going: hand it the file once more (often Plex was just slow to answer), then give up. No
+        // converted-stream fallback: transcoding is off on the server, so it couldn't work.
         let waited = Date().timeIntervalSince(castStartedAt)
         if !castSawPlaying && (waited > 60 || (waited > 25 && st != "TRANSITIONING")) {
-            if !castCompatible {
-                IceLog.info("CAST: \(dev.name) didn't start the original file (state \(st)); trying the converted stream")
-                showToast("Trying a format \(dev.name) can play…")
-                startCast(at: currentTime, compatible: true)
+            if castStartRetries < 1 {
+                castStartRetries += 1
+                IceLog.info("CAST: \(dev.name) didn't start the file (state \(st)); handing it over once more")
+                showToast("Trying again…")
+                startCast(at: currentTime)
             } else {
-                castFailed("\(dev.name) couldn't play this video.")
+                castFailed("\(dev.name) couldn't play this video. Plex may not be answering, or CarTV can't play this file.")
             }
         }
     }
