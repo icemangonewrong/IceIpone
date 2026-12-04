@@ -67,6 +67,8 @@ final class Downloads: NSObject, ObservableObject {
     private var session: URLSession!
     private var currentTask: URLSessionDownloadTask?
     private var currentKey: String?
+    /// The one transfer that counts; callbacks from a cancelled/replaced one are ignored.
+    private var currentID: Int?
     private var retryAt: Date?
     private var lastSave = Date.distantPast
 
@@ -85,6 +87,10 @@ final class Downloads: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        // Leftovers from a transfer that finished while Ice was being closed.
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? [] where f.hasSuffix(".staged") {
+            try? FileManager.default.removeItem(at: Self.folder.appendingPathComponent(f))
+        }
         if let data = try? Data(contentsOf: Self.listFile),
            let saved = try? JSONDecoder().decode([DownloadEntry].self, from: data) {
             entries = saved.map { e in
@@ -110,6 +116,7 @@ final class Downloads: NSObject, ObservableObject {
                     if self.currentTask == nil, let i = self.entries.firstIndex(where: { $0.key == key }) {
                         self.currentTask = dt
                         self.currentKey = key
+                        self.currentID = dt.taskIdentifier
                         self.entries[i].state = .downloading
                     } else {
                         t.cancel()
@@ -163,6 +170,7 @@ final class Downloads: NSObject, ObservableObject {
             currentTask?.cancel()
             currentTask = nil
             currentKey = nil
+            currentID = nil
         }
         try? FileManager.default.removeItem(at: fileURL(e))
         try? FileManager.default.removeItem(at: Self.resumeFile(key))
@@ -220,6 +228,7 @@ final class Downloads: NSObject, ObservableObject {
         task.taskDescription = e.key
         currentTask = task
         currentKey = e.key
+        currentID = task.taskIdentifier
         entries[i].state = .downloading
         entries[i].note = nil
         IceLog.info("Download: starting \(describe(e))")
@@ -240,8 +249,16 @@ final class Downloads: NSObject, ObservableObject {
         if let data = try? JSONEncoder().encode(entries) { try? data.write(to: Self.listFile, options: .atomic) }
     }
 
-    fileprivate func progressed(key: String, written: Int64, expected: Int64) {
-        guard let i = entries.firstIndex(where: { $0.key == key }) else { return }
+    /// Whether a callback belongs to the transfer that counts: the current one, or — right after iOS relaunched
+    /// Ice for a download that finished while it was closed, before anything else started — the one still
+    /// waiting for that entry. A cancelled or replaced transfer never counts.
+    private func counts(_ id: Int, _ e: DownloadEntry) -> Bool {
+        if let cur = currentID { return id == cur }
+        return e.state != .done
+    }
+
+    fileprivate func progressed(id: Int, key: String, written: Int64, expected: Int64) {
+        guard let i = entries.firstIndex(where: { $0.key == key }), counts(id, entries[i]) else { return }
         if entries[i].size <= 0, expected > 0 { entries[i].size = expected }
         // Redraw about once a percent (not on every chunk).
         if written - entries[i].received > max(entries[i].size / 100, 1_000_000) || written >= entries[i].size {
@@ -250,25 +267,42 @@ final class Downloads: NSObject, ObservableObject {
         }
     }
 
-    fileprivate func finished(key: String, moved: Bool, error: String?) {
-        guard let i = entries.firstIndex(where: { $0.key == key }) else { return }
+    fileprivate func finished(id: Int, key: String, staged: URL?, error: String?) {
+        // Only the current transfer for an entry that still exists may put its file in place.
+        guard let i = entries.firstIndex(where: { $0.key == key }), counts(id, entries[i]) else {
+            if let staged { try? FileManager.default.removeItem(at: staged) }
+            return
+        }
+        var moved = false
+        var note = error
+        if let staged {
+            let dest = fileURL(entries[i])
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                try FileManager.default.moveItem(at: staged, to: dest)
+                moved = true
+            } catch let moveError {
+                note = "Couldn't save it to the phone (\(moveError.localizedDescription))"
+                try? FileManager.default.removeItem(at: staged)
+            }
+        }
         if moved {
             entries[i].state = .done
             entries[i].received = entries[i].size
             IceLog.info("Download: done \(describe(entries[i]))")
         } else {
             entries[i].state = .failed
-            entries[i].note = error ?? "Couldn't save it to the phone"
+            entries[i].note = note ?? "Couldn't save it to the phone"
             IceLog.info("Download: couldn't save \(describe(entries[i])): \(entries[i].note ?? "")")
         }
-        if currentKey == key { currentTask = nil; currentKey = nil }
+        currentTask = nil; currentKey = nil; currentID = nil
         save()
         pump()
     }
 
-    fileprivate func failed(key: String, error: Error, resumeData: Data?) {
-        if currentKey == key { currentTask = nil; currentKey = nil }
-        guard let i = entries.firstIndex(where: { $0.key == key }) else { pump(); return }
+    fileprivate func failed(id: Int, key: String, error: Error, resumeData: Data?) {
+        guard let i = entries.firstIndex(where: { $0.key == key }), counts(id, entries[i]) else { return }
+        currentTask = nil; currentKey = nil; currentID = nil
         if let e = error as? URLError, e.code == .cancelled, resumeData == nil {
             pump()
             return     // removed by you
@@ -292,42 +326,39 @@ extension Downloads: URLSessionDownloadDelegate {
                                 didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                                 totalBytesExpectedToWrite: Int64) {
         guard let key = downloadTask.taskDescription else { return }
-        Task { @MainActor in self.progressed(key: key, written: totalBytesWritten, expected: totalBytesExpectedToWrite) }
+        let id = downloadTask.taskIdentifier
+        Task { @MainActor in self.progressed(id: id, key: key, written: totalBytesWritten, expected: totalBytesExpectedToWrite) }
     }
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
-        // The temporary file is gone once this returns, so it's moved right here.
+        // The temporary file is gone once this returns, so it's moved aside right here (to a name of its own);
+        // it only becomes the download once it's checked that this transfer is still the current one.
         guard let key = downloadTask.taskDescription else { return }
+        let id = downloadTask.taskIdentifier
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
-        var moved = false
+        var staged: URL?
         var err: String?
         if (200..<300).contains(code) {
-            let fm = FileManager.default
-            let names = (try? fm.contentsOfDirectory(atPath: Downloads.folder.path)) ?? []
-            // The entry's file name is key.container; find the container from the saved list.
-            var ext = "mkv"
-            if let data = try? Data(contentsOf: Downloads.folder.appendingPathComponent("downloads.json")),
-               let list = try? JSONDecoder().decode([DownloadEntry].self, from: data),
-               let e = list.first(where: { $0.key == key }) { ext = e.container ?? "mkv" }
-            let dest = Downloads.folder.appendingPathComponent("\(key).\(ext)")
-            if names.contains(dest.lastPathComponent) { try? fm.removeItem(at: dest) }
+            let s = Downloads.folder.appendingPathComponent("\(key).\(id).staged")
+            try? FileManager.default.removeItem(at: s)
             do {
-                try fm.moveItem(at: location, to: dest)
-                moved = true
+                try FileManager.default.moveItem(at: location, to: s)
+                staged = s
             } catch {
                 err = "Couldn't save it to the phone (\(error.localizedDescription))"
             }
         } else {
             err = "Plex answered \(code)"
         }
-        Task { @MainActor in self.finished(key: key, moved: moved, error: err) }
+        Task { @MainActor in self.finished(id: id, key: key, staged: staged, error: err) }
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error, let key = task.taskDescription else { return }
         let resume = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-        Task { @MainActor in self.failed(key: key, error: error, resumeData: resume) }
+        let id = task.taskIdentifier
+        Task { @MainActor in self.failed(id: id, key: key, error: error, resumeData: resume) }
     }
 
     nonisolated func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

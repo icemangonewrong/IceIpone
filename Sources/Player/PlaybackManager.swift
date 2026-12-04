@@ -212,7 +212,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         await stop(reportOnly: true)
         guard gen == playGen else { return }
 
-        guard let remote = client.directURL(for: target) else {
+        guard let remote = client.directURL(for: target) ?? downloaded else {
             errorMessage = "Couldn't find the file for this video."
             return
         }
