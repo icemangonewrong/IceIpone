@@ -13,7 +13,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Long-form video: the AirPlay menu offers Apple TVs first, like the TV and YouTube apps.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo)
         StreamProxy.cleanUpOldCaches()
+        _ = Downloads.shared          // picks up downloads iOS kept going while Ice was closed
         return true
+    }
+
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == Downloads.sessionID else { completionHandler(); return }
+        Downloads.shared.backgroundCompletion = completionHandler
     }
 
     func application(_ application: UIApplication,

@@ -21,6 +21,8 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     private let q = DispatchQueue(label: "carplex.proxy")
     private let remote: URL
+    /// A finished download: every byte comes from this file and nothing is downloaded.
+    private let localFile: URL?
     /// The exact file this proxy loads (its Plex path: part id + file timestamp), to match preloads against.
     var filePath: String { remote.path }
     private let size: Int64
@@ -86,8 +88,9 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     /// - Parameters:
     ///   - aheadSeconds: how much video to keep loaded ahead of the player.
     init(remote: URL, size: Int64, duration: Double, aheadSeconds: Double, container: String?,
-         preloadSeconds: Double? = nil, preloadAt: Double = 0, key: String? = nil) {
+         preloadSeconds: Double? = nil, preloadAt: Double = 0, key: String? = nil, localFile: URL? = nil) {
         self.remote = remote
+        self.localFile = localFile
         self.size = size
         self.bytesPerSecond = max(Double(size) / max(duration, 1), 50_000)
         switch (container ?? "").lowercased() {
@@ -123,7 +126,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             plan = p.filter { $0.start >= 0 && $0.start < size }.map { ($0.start, min($0.count, size - $0.start)) }
         }
 
-        if let key, let kept = VideoStore.claim(key: key, size: size, file: remote.path) {
+        if localFile == nil, let key, let kept = VideoStore.claim(key: key, size: size, file: remote.path) {
             dir = kept
             keeps = true
         } else {
@@ -405,6 +408,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     /// Number of cached bytes available in a row starting at `pos`.
     fileprivate func available(from pos: Int64) -> Int64 {
+        if localFile != nil { return max(size - pos, 0) }
         var p = pos
         var total: Int64 = 0
         while p < size {
@@ -422,12 +426,24 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     /// First byte at or before the end of the cached run that starts at `pos`, where a download should begin.
     private func firstMissing(from pos: Int64) -> Int64 {
+        if localFile != nil { return size }
         var ci = max(pos, 0) / chunkSize
         while ci * chunkSize < size, (chunks[ci] ?? 0) >= chunkLength(ci) { ci += 1 }
         return min(ci * chunkSize + (chunks[ci] ?? 0), size)
     }
 
     fileprivate func readCached(at pos: Int64, max n: Int64) -> Data? {
+        if let localFile {
+            let count = min(n, size - pos)
+            guard count > 0, let h = try? FileHandle(forReadingFrom: localFile) else { return nil }
+            defer { try? h.close() }
+            do {
+                try h.seek(toOffset: UInt64(pos))
+                return try h.read(upToCount: Int(count))
+            } catch {
+                return nil
+            }
+        }
         let ci = pos / chunkSize
         let have = chunks[ci] ?? 0
         let within = pos - ci * chunkSize

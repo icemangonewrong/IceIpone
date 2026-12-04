@@ -66,6 +66,7 @@ final class AppState: ObservableObject {
             defaults.set(clientID, forKey: Keys.clientID)
         }
         client = PlexClient(clientIdentifier: clientID)
+        Downloads.shared.client = client
 
         excludedSections = Set(defaults.stringArray(forKey: Keys.excluded) ?? [])
         pauseWhenMoving = defaults.object(forKey: Keys.pauseWhenMoving) as? Bool ?? true

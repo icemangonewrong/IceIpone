@@ -186,9 +186,28 @@ final class PlaybackManager: NSObject, ObservableObject {
         }
         // Always ask the server for the latest details: the list this came from may be minutes old, and its
         // resume point with it (that's what restarted videos a couple of minutes back).
-        let fresh = try? await client.metadata(target.ratingKey.value)
+        // A downloaded video doesn't wait long on the server (it may be out of reach): 4 s, then it plays
+        // from the phone with the resume spot it saved.
+        let downloaded = Downloads.shared.localFile(target.ratingKey.value)
+        let key = target.ratingKey.value
+        let c = client
+        let fresh: PlexItem?
+        if downloaded != nil {
+            fresh = await withTaskGroup(of: PlexItem?.self) { g -> PlexItem? in
+                g.addTask { try? await c.metadata(key) }
+                g.addTask { try? await Task.sleep(nanoseconds: 4_000_000_000); return nil }
+                let first = await g.next() ?? nil
+                g.cancelAll()
+                return first
+            }
+        } else {
+            fresh = try? await client.metadata(key)
+        }
         guard gen == playGen else { return }
         if let fresh { target = fresh }
+        if downloaded != nil, fresh == nil, let saved = Downloads.shared.entry(key)?.asItem() {
+            target = saved
+        }
 
         await stop(reportOnly: true)
         guard gen == playGen else { return }
@@ -252,9 +271,30 @@ final class PlaybackManager: NSObject, ObservableObject {
             preload = nil
             DispatchQueue.global(qos: .utility).async { pre.proxy.stop() }
         }
+        // Downloaded: the phone player and CarTV both read it straight from the downloaded file.
+        if let file = downloaded, Self.airPlayRouteName() == nil {
+            if let pre = proxy { proxy = nil; DispatchQueue.global(qos: .utility).async { pre.stop() } }
+            let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value
+                ?? target.firstPart?.size ?? 0
+            let p = StreamProxy(remote: remote, size: size, duration: max(duration, 1), aheadSeconds: 60,
+                                container: target.container, key: nil, localFile: file)
+            let local = try? await p.start()
+            guard gen == playGen else {
+                DispatchQueue.global(qos: .utility).async { p.stop() }
+                return
+            }
+            if let local {
+                proxy = p
+                url = local
+                IceLog.info("Playing the downloaded copy from the phone")
+            } else {
+                url = file      // the phone player can also open the file directly
+                DispatchQueue.global(qos: .utility).async { p.stop() }
+            }
+        }
         // Casting: the screen (on this same phone) reads the video from Ice's cache, so the load-ahead
         // and saved videos cover dead zones there too.
-        if proxy == nil, Self.airPlayRouteName() == nil, let size = target.firstPart?.size, size > 0, duration > 0 {
+        if proxy == nil, downloaded == nil, Self.airPlayRouteName() == nil, let size = target.firstPart?.size, size > 0, duration > 0 {
             let p = StreamProxy(remote: remote, size: size, duration: duration,
                                 aheadSeconds: Double(state.bufferMinutes * 60),
                                 container: target.container, key: target.ratingKey.value)
@@ -344,6 +384,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         if duration > 0 {
             let frac = watched ? -1 : (t / duration < 0.01 ? -1 : t / duration)
             AppState.shared.stoppedWatching(key: item.ratingKey.value, at: frac)
+            Downloads.shared.noteProgress(key: item.ratingKey.value, offsetMs: watched ? 0 : Int(t * 1000))
         }
         // Report in the background so the next video doesn't wait on these calls.
         Task {
@@ -695,6 +736,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Skipped while something is playing, so it never takes that video's bandwidth.
     func warm(_ item: PlexItem) {
         if (isActive && wantsPlay) || castDevice != nil { return }
+        if Downloads.shared.localFile(item.ratingKey.value) != nil { return }   // plays from the phone anyway
         guard item.isPlayable, let remote = client.directURL(for: item), let size = item.firstPart?.size, size > 0,
               let durMs = item.duration, durMs > 0 else { return }
         let dur = Double(durMs) / 1000

@@ -63,6 +63,7 @@ struct PlayableDetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     header
                     PlayButtons(item: d)
+                    DownloadButton(item: d, wide: true)
                     WatchedButton(item: d, working: $working) { await load() }
 
                     CastRowView(people: plexCast(d))
@@ -222,6 +223,10 @@ struct ShowDetailView: View {
 
                     WatchedButton(item: d, working: $working) { await load() }
 
+                    DownloadAllButton(title: "Download all episodes", load: {
+                        (try? await app.client.allEpisodes(showKey: item.ratingKey.value)) ?? []
+                    }, show: d)
+
                     CastRowView(people: plexCast(d))
 
                     if let s = d.summary, !s.isEmpty {
@@ -348,6 +353,8 @@ struct SeasonDetailView: View {
                     .listRowBackground(Color.clear)
                 }
                 WatchedButton(item: d, working: $working) { await load() }
+                    .listRowBackground(Color.clear)
+                DownloadAllButton(title: "Download \(d.title ?? "season")", load: { episodes })
                     .listRowBackground(Color.clear)
             }
 
@@ -641,6 +648,7 @@ struct EpisodeRow: View {
             if item.isWatched && item.progress == nil {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(Color.ice)
             }
+            DownloadButton(item: item)
         }
         .contentShape(Rectangle())
     }

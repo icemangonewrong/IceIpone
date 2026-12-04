@@ -5,10 +5,23 @@ import SwiftUI
 struct LibrariesView: View {
     @EnvironmentObject var app: AppState
 
+    @ObservedObject private var downloads = Downloads.shared
+
     var body: some View {
-        List(app.visibleSections) { section in
-            NavigationLink(destination: LibraryGridView(section: section)) {
-                Label(section.title, systemImage: section.type == "show" ? "tv" : "film")
+        List {
+            NavigationLink(destination: DownloadsView()) {
+                HStack {
+                    Label("Downloads", systemImage: "arrow.down.circle")
+                    Spacer()
+                    let waiting = downloads.entries.filter { $0.state != .done }.count
+                    let done = downloads.entries.count - waiting
+                    Text(waiting > 0 ? "\(done) · \(waiting) in line" : "\(done)").foregroundColor(.secondary)
+                }
+            }
+            ForEach(app.visibleSections) { section in
+                NavigationLink(destination: LibraryGridView(section: section)) {
+                    Label(section.title, systemImage: section.type == "show" ? "tv" : "film")
+                }
             }
         }
         .overlayCompat {

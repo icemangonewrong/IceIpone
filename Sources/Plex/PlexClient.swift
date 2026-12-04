@@ -523,6 +523,17 @@ final class PlexClient {
         _ = try? await send(request(url, method: "PUT", token: server.accessToken))
     }
 
+    func directURL(partKey: String) -> URL? {
+        guard let server else { return nil }
+        var comps = URLComponents(string: server.baseURL + partKey)
+        comps?.queryItems = [
+            URLQueryItem(name: "X-Plex-Token", value: server.accessToken),
+            URLQueryItem(name: "X-Plex-Client-Identifier", value: clientIdentifier),
+            URLQueryItem(name: "X-Plex-Product", value: Self.product),
+        ]
+        return comps?.url
+    }
+
     func directURL(for item: PlexItem) -> URL? {
         guard let server, let partKey = item.firstPart?.key else { return nil }
         var comps = URLComponents(string: server.baseURL + partKey)
