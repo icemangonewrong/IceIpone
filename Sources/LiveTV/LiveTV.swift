@@ -45,10 +45,11 @@ struct LiveProgram: Identifiable, Hashable {
 }
 
 enum XtreamError: LocalizedError {
-    case unreachable, refused, http(Int), unreadable
+    case unreachable, refused, http(Int), unreadable, network(String)
     var errorDescription: String? {
         switch self {
         case .unreachable: return "Couldn't reach the provider."
+        case .network(let why): return why
         case .refused: return "The provider turned down the username or password."
         case .http(let c): return "The provider answered HTTP \(c)."
         case .unreadable: return "The provider's answer wasn't readable (is the server address right?)."
@@ -100,7 +101,7 @@ final class XtreamClient {
         let resp: URLResponse
         do { (data, resp) = try await session.dataCompat(for: req) } catch {
             if isCancellation(error) { throw error }
-            throw XtreamError.unreachable
+            throw XtreamError.network(Self.reason(error, host: url.host ?? "the server"))
         }
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 || code == 403 { throw XtreamError.refused }
@@ -152,6 +153,33 @@ final class XtreamClient {
             return LiveProgram(title: t.isEmpty ? "No information" : t, desc: b64(e["description"]),
                                start: Date(timeIntervalSince1970: st), end: Date(timeIntervalSince1970: en))
         }.sorted { $0.start < $1.start }
+    }
+
+    /// Why a request failed, in plain words (with the system's code, for the log).
+    static func reason(_ error: Error, host: String) -> String {
+        let ns = error as NSError
+        let code = ns.domain == NSURLErrorDomain ? ns.code : 0
+        let why: String
+        switch code {
+        case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+            why = "The phone couldn't find \(host): the name didn't look up. Check the address; a DNS filter or VPN may also be blocking it."
+        case NSURLErrorCannotConnectToHost:
+            why = "\(host) refused the connection (wrong port, or the server is down)."
+        case NSURLErrorTimedOut:
+            why = "\(host) didn't answer in time."
+        case NSURLErrorNetworkConnectionLost:
+            why = "\(host) dropped the connection."
+        case NSURLErrorNotConnectedToInternet:
+            why = "The phone has no internet connection."
+        case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate,
+             NSURLErrorServerCertificateNotYetValid, NSURLErrorServerCertificateHasUnknownRoot:
+            why = "\(host) has no working https (secure) connection."
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            why = "iPhone security blocked the plain http connection to \(host)."
+        default:
+            why = "Couldn't reach \(host) (\(ns.localizedDescription))."
+        }
+        return why + " [\(ns.domain) \(ns.code)]"
     }
 
     func streamURL(_ ch: LiveChannel) -> URL? {
