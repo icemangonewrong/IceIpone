@@ -80,6 +80,18 @@ struct LiveTVView: View {
     }
 
     private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // the playlist's name, as you named it
+            Text(live.active?.name ?? "Live TV")
+                .font(.title2.bold())
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+            groupBar
+        }
+    }
+
+    private var groupBar: some View {
         HStack(spacing: 10) {
             Button { showGroups = true } label: {
                 HStack(spacing: 8) {
@@ -100,7 +112,6 @@ struct LiveTVView: View {
             circle(guideMode ? "list.bullet" : "calendar") { guideMode.toggle() }
         }
         .padding(.horizontal, 14)
-        .padding(.top, 8)
         .padding(.bottom, 10)
     }
 
@@ -262,7 +273,7 @@ struct GroupsSheet: View {
                 Section {
                     TextField("Find a group", text: $filter).disableAutocorrection(true)
                 }
-                Section(header: Text("Channel groups")) {
+                Section(header: Text("Channel groups · \(live.active?.name ?? "")")) {
                     ForEach(rows, id: \.self) { id in
                         HStack {
                             Button {
