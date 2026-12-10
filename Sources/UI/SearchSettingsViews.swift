@@ -156,6 +156,7 @@ struct SearchRow: View {
 
 struct SettingsView: View {
     @AppStorage("wheelTest") private var wheelTest = false
+    @AppStorage("startTab") private var startTab = "home"
     @EnvironmentObject var app: AppState
     @State private var crashNote: String? = CrashNote.last
 
@@ -178,6 +179,20 @@ struct SettingsView: View {
                     Text(url).font(.caption).foregroundColor(.secondary).selectableText()
                 }
                 Button("Change server") { app.forgetServer() }
+            }
+
+            Section(header: Text("Live TV"), footer: Text("Your IPTV playlists (Xtream Codes logins). One is shown at a time.")) {
+                NavigationLink(destination: PlaylistsView()) {
+                    HStack {
+                        Text("Playlists")
+                        Spacer()
+                        Text(LiveTV.shared.active?.name ?? "None").foregroundColor(.secondary)
+                    }
+                }
+                Picker("Open Ice on", selection: $startTab) {
+                    Text("Home").tag("home")
+                    Text("Live TV").tag("livetv")
+                }
             }
 
             Section(header: Text("Accent color"), footer: Text("Used for buttons, progress bars, the loading circle and highlights.")) {

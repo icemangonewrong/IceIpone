@@ -22,8 +22,9 @@ struct MiniPlayer: View {
                         VStack(alignment: .leading, spacing: 2) {
                             if let item = playback.current {
                                 Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                Text(item.type == "episode" ? (item.displaySubtitle ?? "") : timeString(playback.currentTime)
-                                     + " / " + timeString(playback.duration))
+                                Text(item.isLive ? (playback.liveLine.isEmpty ? "● Live" : playback.liveLine)
+                                     : (item.type == "episode" ? (item.displaySubtitle ?? "") : timeString(playback.currentTime)
+                                        + " / " + timeString(playback.duration)))
                                     .font(.caption).foregroundColor(.white.opacity(0.65)).lineLimit(1)
                             }
                         }

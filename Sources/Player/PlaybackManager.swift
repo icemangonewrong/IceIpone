@@ -62,6 +62,14 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// CarTV (or another DLNA screen) picked with the Cast button. Videos play there — the screen fetches them
     /// from Plex itself — until "Play on this iPhone" is picked.
     @Published private(set) var castDevice: DLNADevice?
+    /// A Live TV channel is playing (no Plex, no seeking; back/forward change the channel).
+    @Published private(set) var isLive = false
+    @Published private(set) var liveChannel: LiveChannel?
+    /// "Ch 301 · Hockey (23m left) · Next 7:30 PM: News", refreshed while it plays.
+    @Published private(set) var liveLine = ""
+    /// The channel list it was picked from, for channel up / down.
+    private(set) var liveList: [LiveChannel] = []
+    private var liveLineAt = Date.distantPast
 
     static let upNextCountdown = 10
     private var markers: [PlexMarker] = []
@@ -219,6 +227,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         }
 
         current = target
+        isLive = false
+        liveChannel = nil
+        liveList = []
         nextItem = nil
         markers = []
         skipMarker = nil
@@ -327,6 +338,87 @@ final class PlaybackManager: NSObject, ObservableObject {
         fetchExtras(for: target)
     }
 
+    /// Plays a Live TV channel straight from the provider. `list` is the channel list it was picked from.
+    func playLive(_ ch: LiveChannel, list: [LiveChannel]) async {
+        playGen &+= 1
+        let gen = playGen
+        warmGen &+= 1
+        errorMessage = nil
+        showPlayerUI = true
+        guard let url = LiveTV.shared.streamURL(ch), let item = PlexItem.live(ch) else {
+            errorMessage = "Couldn't open this channel."
+            return
+        }
+        await stop(reportOnly: true)
+        guard gen == playGen else { return }
+        if let dev = castDevice {
+            // The cast screen gets Plex videos only: stop what it was showing; the channel plays here.
+            Task { try? await DLNA.stop(dev) }
+            showToast("Live TV plays on the phone")
+        }
+        current = item
+        isLive = true
+        liveChannel = ch
+        if !list.isEmpty { liveList = list } else if !liveList.contains(ch) { liveList = [ch] }
+        nextItem = nil
+        markers = []
+        skipMarker = nil
+        upNextSeconds = nil
+        upNextDeadline = nil
+        upNextCancelled = true
+        skippedMarkers = []
+        pendingSubtitles = []
+        pickedSubtitle = nil
+        pickedAudio = false
+        audioCheckUntil = Date().addingTimeInterval(25)
+        plexEmbeddedSubtitle = nil
+        plexExternalSubtitle = nil
+        subtitleFiles = [:]
+        subtitleDelayMs = 0
+        duration = 0
+        currentTime = 0
+        IceLog.info("PLAY Live TV: \(ch.name) (channel \(ch.num), id \(ch.id))")
+        pausedAt = nil
+        hasPlayedSinceStart = false
+        restartsWithoutPlaying = 0
+        isActive = true
+        isBuffering = true
+        mediaURL = url
+        wantsPlay = !heldForMotion
+        LiveTV.shared.watched(ch.id)
+        LiveTV.shared.wantGuide([ch.id])
+        refreshLiveLine(force: true)
+        startVLC(at: 0)
+        startTimers()
+        updateNowPlaying()
+    }
+
+    /// Live TV: the next (+1) or previous (-1) channel in the list it was picked from.
+    func channelStep(_ step: Int) {
+        guard isLive, let cur = liveChannel, !liveList.isEmpty else { return }
+        let i = liveList.firstIndex(of: cur) ?? 0
+        let n = liveList.count
+        let next = liveList[((i + step) % n + n) % n]
+        guard next != cur else { return }
+        Task { await playLive(next, list: liveList) }
+    }
+
+    private func refreshLiveLine(force: Bool = false) {
+        guard isLive, let ch = liveChannel else { return }
+        if !force && Date().timeIntervalSince(liveLineAt) < 15 { return }
+        liveLineAt = Date()
+        let (cur, nxt) = LiveTV.shared.nowNext(ch.id)
+        var parts: [String] = []
+        if ch.num > 0 { parts.append("Ch \(ch.num)") }
+        if let cur { parts.append("\(cur.title) (\(LiveFormat.timeLeft(cur.left())) left)") }
+        if let nxt { parts.append("Next \(LiveFormat.clock.string(from: nxt.start)): \(nxt.title)") }
+        let line = parts.joined(separator: " · ")
+        if line != liveLine {
+            liveLine = line
+            updateNowPlaying()
+        }
+    }
+
     /// Stops playback and saves the position to Plex.
     func stop(reportOnly: Bool = false) async {
         if !reportOnly {
@@ -366,6 +458,10 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         isActive = false
         current = nil
+        let wasLive = isLive
+        isLive = false
+        liveChannel = nil
+        liveLine = ""
         nextItem = nil
         skipMarker = nil
         upNextSeconds = nil
@@ -380,10 +476,10 @@ final class PlaybackManager: NSObject, ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
 
         let durMs = Int(duration * 1000)
-        let watched = duration > 0 && t / duration > 0.9
+        let watched = !wasLive && duration > 0 && t / duration > 0.9
         let c = client
         let refresh = !reportOnly
-        if duration > 0 {
+        if duration > 0 && !wasLive {
             let frac = watched ? -1 : (t / duration < 0.01 ? -1 : t / duration)
             AppState.shared.stoppedWatching(key: item.ratingKey.value, at: frac)
             Downloads.shared.noteProgress(key: item.ratingKey.value, offsetMs: watched ? 0 : Int(t * 1000))
@@ -472,7 +568,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     // MARK: - Controls
 
     func togglePlayPause() {
-        if let dev = castDevice, isActive {
+        if let dev = castDevice, isActive, !isLive {
             wantsPlay.toggle()
             isPlaying = wantsPlay
             let play = wantsPlay
@@ -517,10 +613,16 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     func skip(_ seconds: Double) {
+        if isLive {
+            // Live TV: the ±10 buttons (lock screen, steering wheel) change the channel instead.
+            channelStep(seconds > 0 ? 1 : -1)
+            return
+        }
         seek(to: currentTime + seconds)
     }
 
     func seek(to seconds: Double) {
+        if isLive { return }
         let clamped = max(0, duration > 0 ? min(seconds, duration - 2) : seconds)
         if castDevice != nil, isActive {
             castSeek(to: clamped)
@@ -577,12 +679,12 @@ final class PlaybackManager: NSObject, ObservableObject {
 
         let media = VLCMedia(url: url)
         // The cache server is local, so VLC itself only needs a short buffer; starts fast.
-        media.addOption(":network-caching=1200")
+        media.addOption(isLive ? ":network-caching=3000" : ":network-caching=1200")
         // Don't let VLC switch on a subtitle the file marks as default (we choose; see applySubtitleChoice).
         media.addOption(":sub-language=none")
         // English audio first, whatever the file marks as default (VLC falls back to the default if none).
         media.addOption(":audio-language=en,eng,English")
-        if seconds > 1 { media.addOption(":start-time=\(Int(seconds))") }
+        if seconds > 1 && !isLive { media.addOption(":start-time=\(Int(seconds))") }
         player.media = media
         vlc = player
 
@@ -605,7 +707,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         if !hasPlayedSinceStart {
             restartsWithoutPlaying += 1
             if restartsWithoutPlaying > 3 {
-                errorMessage = "This video couldn't be played."
+                errorMessage = isLive ? "This channel couldn't be played. It may be off the air, or the provider is busy."
+                                      : "This video couldn't be played."
                 return
             }
         }
@@ -640,7 +743,9 @@ final class PlaybackManager: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.applySubtitleChoice() }
             addPendingSubtitles()
             if !wantsPlay || heldForMotion { p.pause() }
-            if duration <= 0, let len = p.media?.length.intValue, len > 0 { duration = Double(len) / 1000 }
+            if duration <= 0, !isLive, let len = p.media?.length.intValue, len > 0 { duration = Double(len) / 1000 }
+        case .ended where isLive:
+            restartVLC(why: "the channel's stream ended")
         case .ended:
             if duration > 0 && currentTime >= duration - 20 {
                 Task { await finished() }
@@ -692,7 +797,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             restartVLC(now: true, why: "phone storage full")
             return
         }
-        if castDevice != nil {
+        if castDevice != nil && !isLive {
             if castFromCache, let snap = proxy?.snapshot() {
                 bufferedAhead = Double(snap.bufferedBytes) / snap.bytesPerSecond
                 offline = snap.offline
@@ -722,13 +827,17 @@ final class PlaybackManager: NSObject, ObservableObject {
                 stuckLogged = true
                 IceLog.info("Stuck at \(ts(currentTime)) [loaded \(Int(bufferedAhead)) s, offline \(offline), proxy up \(proxy?.listening ?? false)]")
             }
-            if (bufferedAhead > 5 && stuck > 10) || (proxy.map { !$0.listening } ?? false) || stuck > 30 {
+            if (bufferedAhead > 5 && stuck > 10) || (proxy.map { !$0.listening } ?? false) || stuck > (isLive ? 12 : 30) {
                 lastProgress = Date()     // give the reopen time before trying again
                 restartVLC(why: bufferedAhead > 5 ? "frozen with video loaded" : "stuck \(Int(stuck)) s")
             }
         }
         updateMarkers()
         if hasPlayedSinceStart { applySubtitleChoice(); preferEnglishAudio() }
+        if isLive {
+            refreshLiveLine()
+            return
+        }
         preloadNextIfNeeded()
     }
 
@@ -813,7 +922,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     private func reportNow() {
-        guard let item = current, isActive, !offline else { updateNowPlaying(); return }
+        guard let item = current, isActive, !offline, !isLive else { updateNowPlaying(); return }
         let st = wantsPlay ? "playing" : "paused"
         let t = Int(currentTime * 1000)
         let d = Int(duration * 1000)
@@ -841,6 +950,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     /// More than 5 seconds in: back to the start. Within the first 5 seconds: the previous episode.
     func previous() {
+        if isLive { channelStep(-1); return }
         guard let item = current, !switching else { return }
         if currentTime > 5 || item.type != "episode" {
             seek(to: 0)
@@ -861,6 +971,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     func playNext() {
+        if isLive { channelStep(1); return }
         guard let next = nextItem, !switching else { return }
         Task { await switchTo(next, markWatched: false) }
     }
@@ -1708,6 +1819,17 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     private func updateNowPlaying() {
         guard let item = current else { return }
+        if isLive {
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: item.title ?? "Live TV",
+                MPNowPlayingInfoPropertyIsLiveStream: true,
+                MPNowPlayingInfoPropertyPlaybackRate: wantsPlay ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
+            ]
+            if !liveLine.isEmpty { info[MPMediaItemPropertyArtist] = liveLine }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            return
+        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.type == "episode" ? (item.title ?? "") : item.displayTitle,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,

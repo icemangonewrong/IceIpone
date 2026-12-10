@@ -4,7 +4,7 @@ struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var playback: PlaybackManager
     @AppStorage(Accent.key) private var accentHex = Accent.defaultHex
-    @State private var tab = 0
+    @State private var tab = UserDefaults.standard.string(forKey: "startTab") == "livetv" && LiveTV.shared.configured ? 5 : 0
 
     var body: some View {
         Group {
@@ -56,6 +56,8 @@ struct MainTabs: View {
         TabView(selection: $selection) {
             NavStack { HomeView() }.miniPlayerSpace()
                 .tabItem { Label("Home", systemImage: "house") }.tag(0)
+            NavStack { LiveTVView() }
+                .tabItem { Label("Live TV", systemImage: "antenna.radiowaves.left.and.right") }.tag(5)
             NavStack { DiscoverView() }.miniPlayerSpace()
                 .tabItem { Label("Discover", systemImage: "safari") }.tag(4)
             NavStack { LibrariesView() }.miniPlayerSpace()

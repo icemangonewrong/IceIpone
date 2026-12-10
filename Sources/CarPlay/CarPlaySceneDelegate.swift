@@ -149,7 +149,26 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func browseSections() -> [CPListSection] {
             var sections: [CPListSection] = []
 
-            if playback.isActive, let cur = playback.current {
+            if playback.isActive, playback.isLive, let ch = playback.liveChannel {
+                var rows: [CPListItem] = []
+                for (text, symbol, step) in [("Next channel", "chevron.down.circle", 1), ("Previous channel", "chevron.up.circle", -1)] {
+                    let r = CPListItem(text: text, detailText: nil, image: Self.symbol(symbol))
+                    r.handler = { [weak self] _, done in
+                        self?.playback.channelStep(step)
+                        self?.goToVideo()
+                        done()
+                    }
+                    rows.append(r)
+                }
+                let stop = CPListItem(text: "Stop", detailText: ch.name, image: Self.symbol("stop.fill"))
+                stop.handler = { [weak self] _, done in
+                    Task { await self?.playback.stop() }
+                    self?.goToVideo()
+                    done()
+                }
+                rows.append(stop)
+                sections.append(CPListSection(items: rows, header: "Now Playing · \(ch.name)", sectionIndexTitle: nil))
+            } else if playback.isActive, let cur = playback.current {
                 var rows: [CPListItem] = []
                 if let next = playback.nextItem {
                     let r = CPListItem(text: "Play next episode", detailText: Self.subtitle(for: next),
@@ -179,6 +198,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 sections.append(CPListSection(items: [posters] + cw, header: "Continue Watching", sectionIndexTitle: nil))
             }
 
+            if LiveTV.shared.configured {
+                let lt = CPListItem(text: "Live TV", detailText: LiveTV.shared.active?.name,
+                                    image: Self.symbol("antenna.radiowaves.left.and.right"))
+                lt.accessoryType = .disclosureIndicator
+                lt.handler = { [weak self] _, done in
+                    self?.showLiveTV()
+                    done()
+                }
+                sections.append(CPListSection(items: [lt], header: nil, sectionIndexTitle: nil))
+            }
+
             let libs: [CPListItem] = app.visibleSections.map { section in
                 let row = CPListItem(text: section.title, detailText: nil,
                                      image: UIImage(systemName: section.type == "show" ? "tv" : "film"))
@@ -199,6 +229,86 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
 
         return sections
+    }
+
+    // MARK: - Live TV
+
+    /// Favorites and Recently watched first (one tap to watch), then the channel groups.
+    private func showLiveTV() {
+        let live = LiveTV.shared
+        live.refresh()
+        var sections: [CPListSection] = []
+        let maxRows = max(CPListTemplate.maximumItemCount - 10, 20)
+        for (gid, title) in [(LiveTV.favoritesID, "Favorites"), (LiveTV.recentID, "Recently watched")] {
+            let chans = Array(live.channelList(in: gid, sort: "number", search: "").prefix(12))
+            if !chans.isEmpty {
+                sections.append(CPListSection(items: chans.map { liveRow($0, list: chans) }, header: title, sectionIndexTitle: nil))
+            }
+        }
+        let groups = live.orderedGroups.filter { $0 != LiveTV.favoritesID && $0 != LiveTV.recentID && live.count($0) > 0 }
+        let rows: [CPListItem] = groups.prefix(maxRows).map { gid in
+            let r = CPListItem(text: live.groupName(gid), detailText: "\(live.count(gid)) channels")
+            r.accessoryType = .disclosureIndicator
+            r.handler = { [weak self] _, done in
+                self?.showLiveGroup(gid)
+                done()
+            }
+            return r
+        }
+        if !rows.isEmpty { sections.append(CPListSection(items: rows, header: "Channel groups", sectionIndexTitle: nil)) }
+        if sections.isEmpty {
+            sections = [CPListSection(items: [CPListItem(text: live.loading ? "Loading channels…" : "No channels yet", detailText: nil)])]
+        }
+        push(CPListTemplate(title: "Live TV", sections: sections), animated: true)
+    }
+
+    private func showLiveGroup(_ gid: String) {
+        let live = LiveTV.shared
+        let all = live.channelList(in: gid, sort: "number", search: "")
+        let chans = Array(all.prefix(max(CPListTemplate.maximumItemCount - 5, 20)))
+        live.wantGuide(chans.prefix(25).map(\.id))
+        let list = CPListTemplate(title: live.groupName(gid),
+                                  sections: [CPListSection(items: chans.map { liveRow($0, list: all) })])
+        push(list, animated: true)
+        // what's on now, once the guide arrives
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self else { return }
+            list.updateSections([CPListSection(items: chans.map { self.liveRow($0, list: all) })])
+        }
+    }
+
+    private func liveRow(_ ch: LiveChannel, list: [LiveChannel]) -> CPListItem {
+        let now = LiveTV.shared.nowNext(ch.id).0
+        let detail = [ch.num > 0 ? "\(ch.num)" : nil, now.map { "\($0.title) · \(LiveFormat.timeLeft($0.left())) left" }]
+            .compactMap { $0 }.joined(separator: " · ")
+        let row = CPListItem(text: ch.name, detailText: detail.isEmpty ? nil : detail)
+        if let p = now?.progress() { row.playbackProgress = CGFloat(p) }
+        row.isPlaying = playback.liveChannel?.id == ch.id
+        row.handler = { [weak self] _, done in
+            self?.goToVideo()
+            Task { await self?.playback.playLive(ch, list: list) }
+            done()
+        }
+        if let url = ch.logoURL {
+            Task {
+                if let result = try? await URLSession.shared.dataCompat(from: url), let img = UIImage(data: result.0) {
+                    row.setImage(self.fitImage(img, size: CPListItem.maximumImageSize))
+                }
+            }
+        }
+        return row
+    }
+
+    /// Channel logos are shown whole (not cropped like posters).
+    private func fitImage(_ img: UIImage, size: CGSize) -> UIImage {
+        let scale = max(interfaceController?.carTraitCollection.displayScale ?? 0, 2)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            let s = min(size.width / max(img.size.width, 1), size.height / max(img.size.height, 1))
+            let w = img.size.width * s, h = img.size.height * s
+            img.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+        }
     }
 
     private func showLibrary(_ section: PlexSection) {

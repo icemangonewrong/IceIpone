@@ -197,7 +197,7 @@ private struct PlayerView: View {
                 .sheetHeight(300)
         }
         .sheet(isPresented: $showSubtitleSearch, onDismiss: scheduleHide) {
-            if let item = playback.current {
+            if let item = playback.current, !item.isLive {
                 SubtitleSearchSheet(ratingKey: item.ratingKey.value) { playback.downloadSubtitle($0) }
             }
         }
@@ -208,20 +208,24 @@ private struct PlayerView: View {
     @ViewBuilder
     private func bar(compact: Bool) -> some View {
         VStack(spacing: 0) {
-            ScrubBar(current: playback.currentTime,
-                     buffered: playback.bufferedAhead,
-                     duration: playback.duration) { time, dragging in
-                scrubValue = time
-                if dragging {
-                    if !scrubbing { scrubbing = true; hideTask?.cancel() }
-                } else {
-                    playback.seek(to: time)
-                    scrubbing = false
-                    scheduleHide()
+            if playback.isLive {
+                Color.clear.frame(height: 22)
+            } else {
+                ScrubBar(current: playback.currentTime,
+                         buffered: playback.bufferedAhead,
+                         duration: playback.duration) { time, dragging in
+                    scrubValue = time
+                    if dragging {
+                        if !scrubbing { scrubbing = true; hideTask?.cancel() }
+                    } else {
+                        playback.seek(to: time)
+                        scrubbing = false
+                        scheduleHide()
+                    }
                 }
+                .frame(height: 22)
+                .padding(.horizontal, 12)
             }
-            .frame(height: 22)
-            .padding(.horizontal, 12)
 
             if compact {
                 VStack(spacing: 6) {
@@ -264,17 +268,27 @@ private struct PlayerView: View {
 
     private var info: some View {
         VStack(alignment: .leading, spacing: 2) {
-            if let item = playback.current {
+            if playback.isLive, let item = playback.current {
+                Text(item.title ?? "Live TV").font(.headline).lineLimit(1)
+                Text(playback.liveLine).font(.caption).foregroundColor(.white.opacity(0.65)).lineLimit(2)
+                HStack(spacing: 5) {
+                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                    Text("LIVE").font(.caption.weight(.bold))
+                }
+                .foregroundColor(.white.opacity(0.85))
+            } else if let item = playback.current {
                 Text(item.displayTitle).font(.headline).lineLimit(1)
                 Text(item.type == "episode" ? (item.displaySubtitle ?? "") : (item.year.map(String.init) ?? ""))
                     .font(.caption).foregroundColor(.white.opacity(0.65)).lineLimit(1)
             }
-            let shown = scrubbing ? scrubValue : playback.currentTime
-            Text("\(timeString(shown)) / \(timeString(playback.duration))"
-                 + (playback.bufferedAhead > 1 ? "  ·  \(timeString(playback.bufferedAhead)) loaded" : ""))
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundColor(.white.opacity(0.65))
-                .lineLimit(1)
+            if !playback.isLive {
+                let shown = scrubbing ? scrubValue : playback.currentTime
+                Text("\(timeString(shown)) / \(timeString(playback.duration))"
+                     + (playback.bufferedAhead > 1 ? "  ·  \(timeString(playback.bufferedAhead)) loaded" : ""))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundColor(.white.opacity(0.65))
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: 260, alignment: .leading)
     }
@@ -282,7 +296,25 @@ private struct PlayerView: View {
     /// Previous | ⟲10  ▶  10⟳ | Next — previous/next sit apart behind dividers so they're hard to hit by accident.
     private var transport: some View {
         let isEpisode = playback.current?.type == "episode"
-        return HStack(spacing: 0) {
+        if playback.isLive {
+            // Live TV: previous channel | play/pause | next channel
+            return AnyView(HStack(spacing: 0) {
+                barButton("chevron.up.circle", size: 26) { playback.channelStep(-1) }
+                Spacer().frame(width: 22)
+                Button {
+                    playback.togglePlayPause()
+                    scheduleHide()
+                } label: {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 24, weight: .bold))
+                        .frame(width: 54, height: 54)
+                        .bg(.white.opacity(0.15), Circle())
+                }
+                Spacer().frame(width: 22)
+                barButton("chevron.down.circle", size: 26) { playback.channelStep(1) }
+            })
+        }
+        return AnyView(HStack(spacing: 0) {
             barButton("backward.end.fill", size: 20) { playback.previous() }
             Spacer().frame(width: 20)
             Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1.5, height: 30)
@@ -307,7 +339,7 @@ private struct PlayerView: View {
             barButton("forward.end.fill", size: 20) { playback.playNext() }
                 .opacity(isEpisode ? (playback.nextItem == nil ? 0.35 : 1) : 0)
                 .disabled(!isEpisode || playback.nextItem == nil)
-        }
+        })
     }
 
     /// Stop the video (saves the spot) and close the player.

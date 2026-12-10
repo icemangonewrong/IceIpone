@@ -287,6 +287,7 @@ final class PlexClient {
 
     /// Fresh copy of one item (to get the latest resume position).
     func metadata(_ ratingKey: String) async throws -> PlexItem? {
+        if ratingKey.hasPrefix("live:") { return nil }       // Live TV channel: nothing on Plex
         try decodeItems(try await serverGET("/library/metadata/\(ratingKey)")).first
     }
 
@@ -302,6 +303,7 @@ final class PlexClient {
 
     /// Full details including intro/credits markers and subtitle files.
     func details(_ ratingKey: String) async throws -> PlexItem? {
+        if ratingKey.hasPrefix("live:") { return nil }
         try decodeItems(try await serverGET("/library/metadata/\(ratingKey)",
                                             query: [URLQueryItem(name: "includeMarkers", value: "1")])).first
     }
@@ -393,6 +395,7 @@ final class PlexClient {
     // MARK: - Watch state
 
     func reportTimeline(item: PlexItem, state: String, timeMs: Int, durationMs: Int) async {
+        if item.ratingKey.value.hasPrefix("live:") { return }  // Live TV: nothing to tell Plex
         _ = try? await serverGET("/:/timeline", query: [
             URLQueryItem(name: "ratingKey", value: item.ratingKey.value),
             URLQueryItem(name: "key", value: "/library/metadata/\(item.ratingKey.value)"),
@@ -403,6 +406,7 @@ final class PlexClient {
     }
 
     func markWatched(_ ratingKey: String) async {
+        if ratingKey.hasPrefix("live:") { return }
         _ = try? await serverGET("/:/scrobble", query: [
             URLQueryItem(name: "identifier", value: "com.plexapp.plugins.library"),
             URLQueryItem(name: "key", value: ratingKey),
