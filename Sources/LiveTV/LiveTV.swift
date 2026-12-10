@@ -164,6 +164,75 @@ final class XtreamClient {
     }
 }
 
+/// Fixing up the server address, like Fred TV's "Correct URL automatically" (but it tries the fixes for you).
+enum XtreamAddress {
+    /// A pasted playlist link (…/get.php?username=U&password=P&type=m3u_plus): its server, username and password.
+    static func splitLink(_ text: String) -> (server: String, user: String, pass: String)? {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.lowercased().hasPrefix("http://") && !t.lowercased().hasPrefix("https://") { t = "http://" + t }
+        guard let c = URLComponents(string: t), let items = c.queryItems,
+              let u = items.first(where: { $0.name == "username" })?.value, !u.isEmpty,
+              let p = items.first(where: { $0.name == "password" })?.value, !p.isEmpty,
+              let scheme = c.scheme, let host = c.host else { return nil }
+        let port = c.port.map { ":\($0)" } ?? ""
+        return ("\(scheme)://\(host)\(port)\(c.path)", u, p)
+    }
+
+    /// The address as typed (tidied), then without the extra path, then with the other of http / https.
+    static func tries(_ text: String) -> [String] {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return [] }
+        if !t.lowercased().hasPrefix("http://") && !t.lowercased().hasPrefix("https://") { t = "http://" + t }
+        guard let c = URLComponents(string: t), let host = c.host else { return [XtreamClient.normalize(t)] }
+        let port = c.port.map { ":\($0)" } ?? ""
+        var path = c.path
+        while path.hasSuffix("/") { path.removeLast() }
+        for end in ["/player_api.php", "/get.php", "/xmltv.php", "/panel_api.php", "/stalker_portal/c", "/stalker_portal", "/portal.php", "/c"] {
+            if path.lowercased().hasSuffix(end) { path = String(path.dropLast(end.count)) }
+        }
+        while path.hasSuffix("/") { path.removeLast() }
+        let scheme = (c.scheme ?? "http").lowercased()
+        var out: [String] = []
+        for sc in [scheme, scheme == "http" ? "https" : "http"] {
+            for p in (path.isEmpty ? [""] : [path, ""]) {
+                let a = "\(sc)://\(host)\(port)\(p)"
+                if !out.contains(a) { out.append(a) }
+            }
+        }
+        return out
+    }
+
+    /// Signs in, trying the likely fixes in turn. Returns the client that worked and what was corrected ("" if nothing).
+    static func connect(server: String, user: String, pass: String) async throws -> (XtreamClient, String) {
+        var srv = server, u = user, p = pass
+        if let link = splitLink(server) {
+            srv = link.server
+            if u.trimmingCharacters(in: .whitespaces).isEmpty { u = link.user; p = link.pass }
+        }
+        let list = tries(srv)
+        guard !list.isEmpty else { throw XtreamError.unreachable }
+        var firstError: Error?
+        for (i, addr) in list.enumerated() {
+            let c = XtreamClient(server: addr, user: u, pass: p)
+            do {
+                try await c.login()
+                let trimmed = srv.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hadScheme = trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")
+                let typed = XtreamClient.normalize(hadScheme ? trimmed : "http://" + trimmed)
+                if c.server != typed { return (c, "Ice corrected the server address to \(c.server)") }
+                return (c, hadScheme ? "" : "The address had no http:// or https://, so http:// was used")
+            } catch {
+                if isCancellation(error) { throw error }
+                IceLog.info("Live TV: sign-in at \(addr) failed: \(error.localizedDescription)")
+                if firstError == nil { firstError = error }
+                // The server answered and refused the login: a different address won't help.
+                if i == 0, let e = error as? XtreamError, case .refused = e { throw error }
+            }
+        }
+        throw firstError ?? XtreamError.unreachable
+    }
+}
+
 @MainActor
 final class LiveTV: ObservableObject {
     static let shared = LiveTV()
@@ -213,10 +282,21 @@ final class LiveTV: ObservableObject {
 
     // MARK: Playlists
 
-    /// Checks the login, then saves the playlist, makes it the active one and loads its channels.
-    func savePlaylist(name: String, server: String, user: String, pass: String, id: String? = nil) async throws {
-        let c = XtreamClient(server: server, user: user, pass: pass)
-        try await c.login()
+    /// Checks the login (trying the likely fixes of the address if `autocorrect`), then saves the playlist,
+    /// makes it the active one and loads its channels. Returns what was corrected ("" if nothing).
+    @discardableResult
+    func savePlaylist(name: String, server: String, user: String, pass: String, id: String? = nil,
+                      autocorrect: Bool = true) async throws -> String {
+        let c: XtreamClient
+        var note = ""
+        if autocorrect {
+            let r = try await XtreamAddress.connect(server: server, user: user, pass: pass)
+            c = r.0
+            note = r.1
+        } else {
+            c = XtreamClient(server: server, user: user, pass: pass)
+            try await c.login()
+        }
         let pid = id ?? "p\(Int(Date().timeIntervalSince1970 * 1000))"
         let host = URL(string: c.server)?.host ?? "Playlist"
         let entry = LivePlaylist(id: pid, name: name.trimmingCharacters(in: .whitespaces).isEmpty ? host : name,
@@ -226,8 +306,9 @@ final class LiveTV: ObservableObject {
         savePlaylists()
         client = c
         guide = [:]
-        IceLog.info("Live TV: signed in to playlist '\(entry.name)' (\(host))")
+        IceLog.info("Live TV: signed in to playlist '\(entry.name)' (\(host))" + (note.isEmpty ? "" : " · \(note)"))
         try await fetchAll(c)
+        return note
     }
 
     func use(_ id: String) {

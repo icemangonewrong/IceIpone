@@ -439,6 +439,7 @@ struct PlaylistForm: View {
     @State private var pass = ""
     @State private var busy = false
     @State private var message: String?
+    @AppStorage("iptvAutocorrect") private var autocorrect = true
 
     var body: some View {
         Form {
@@ -448,6 +449,9 @@ struct PlaylistForm: View {
                     .keyboardType(.URL).autocapitalization(.none).disableAutocorrection(true)
                 TextField("Username", text: $user).autocapitalization(.none).disableAutocorrection(true)
                 SecureField("Password", text: $pass)
+            }
+            Section(footer: Text("If signing in fails, Ice tries the address without extra parts after the port, and with https:// instead of http:// (or the other way round). You can also paste a whole playlist link into Server: the username and password are taken from it.")) {
+                Toggle("Correct the address automatically", isOn: $autocorrect)
             }
             if let message {
                 Section { Text(message).foregroundColor(.secondary) }
@@ -472,6 +476,15 @@ struct PlaylistForm: View {
         .onAppear {
             if let e = existing, name.isEmpty { name = e.name; server = e.server; user = e.user; pass = e.pass }
         }
+        .onChange(of: server) { text in
+            // A whole playlist link pasted into Server: take the username and password from it.
+            if let link = XtreamAddress.splitLink(text), text.contains("username=") {
+                server = link.server
+                user = link.user
+                pass = link.pass
+                message = "Took the username and password from the link."
+            }
+        }
     }
 
     private func save() {
@@ -479,9 +492,16 @@ struct PlaylistForm: View {
         message = "Signing in…"
         Task { @MainActor in
             do {
-                try await LiveTV.shared.savePlaylist(name: name, server: server, user: user, pass: pass, id: existing?.id)
+                let note = try await LiveTV.shared.savePlaylist(name: name, server: server, user: user, pass: pass,
+                                                                id: existing?.id, autocorrect: autocorrect)
                 busy = false
-                presentation.wrappedValue.dismiss()
+                if note.isEmpty {
+                    presentation.wrappedValue.dismiss()
+                } else {
+                    message = note + ". Signed in."
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    presentation.wrappedValue.dismiss()
+                }
             } catch {
                 busy = false
                 message = error.localizedDescription
