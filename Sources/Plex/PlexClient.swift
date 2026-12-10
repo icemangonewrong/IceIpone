@@ -288,7 +288,7 @@ final class PlexClient {
     /// Fresh copy of one item (to get the latest resume position).
     func metadata(_ ratingKey: String) async throws -> PlexItem? {
         if ratingKey.hasPrefix("live:") { return nil }       // Live TV channel: nothing on Plex
-        try decodeItems(try await serverGET("/library/metadata/\(ratingKey)")).first
+        return try decodeItems(try await serverGET("/library/metadata/\(ratingKey)")).first
     }
 
     /// Next unwatched (or in-progress) episode of a show, for a "Play" button on a show.
@@ -304,7 +304,7 @@ final class PlexClient {
     /// Full details including intro/credits markers and subtitle files.
     func details(_ ratingKey: String) async throws -> PlexItem? {
         if ratingKey.hasPrefix("live:") { return nil }
-        try decodeItems(try await serverGET("/library/metadata/\(ratingKey)",
+        return try decodeItems(try await serverGET("/library/metadata/\(ratingKey)",
                                             query: [URLQueryItem(name: "includeMarkers", value: "1")])).first
     }
 
