@@ -1,9 +1,11 @@
 import UIKit
 import SwiftUI
 
-struct SearchView: View {
+/// Search results for Home's pull-down search: your library, people, and (from Seerr) what you can request.
+struct SearchResultsList: View {
     @EnvironmentObject var app: AppState
-    @State private var query = ""
+    let query: String
+    @State private var searched = ""
     @State private var results: [PlexItem] = []
     @State private var searching = false
     @State private var others: [SeerrResult] = []
@@ -49,11 +51,11 @@ struct SearchView: View {
                 Text("No results").foregroundColor(.secondary)
             }
         }
-        .navigationTitle("Search")
-        .searchCompat(text: $query, prompt: "Movies and shows")
         .taskCompat(id: query) {
             let text = query.trimmingCharacters(in: .whitespaces)
-            guard text.count >= 2 else { results = []; others = []; people = []; othersNote = nil; return }
+            guard text.count >= 2 else { results = []; others = []; people = []; othersNote = nil; searched = ""; return }
+            // Coming back from a result's page: keep what's shown (and where it's scrolled to).
+            if text == searched { return }
             try? await Task.sleep(nanoseconds: 400_000_000) // wait for typing to pause
             if Task.isCancelled { return }
             searching = true
@@ -86,6 +88,7 @@ struct SearchView: View {
             if seerrFound.isEmpty && note == nil && seerr(app) != nil { note = "Nothing else found." }
             seerrFound.sort { ($0.date.isEmpty ? "0000" : $0.date) > ($1.date.isEmpty ? "0000" : $1.date) }
             if !Task.isCancelled {
+                searched = text
                 results = shown
                 others = seerrFound
                 othersNote = note

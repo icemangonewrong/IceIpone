@@ -3,8 +3,26 @@ import UIKit
 
 struct HomeView: View {
     @EnvironmentObject var app: AppState
+    @State private var query = ""
 
     var body: some View {
+        // Pull down to search (your library and, through Seerr, things to add); Home comes back when it's cleared.
+        Group {
+            if query.trimmingCharacters(in: .whitespaces).isEmpty { home } else { SearchResultsList(query: query) }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("")
+        .homeSearch(text: $query)
+        .taskCompat {
+            if app.sections.isEmpty { await app.refreshHome() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            app.refreshHomeIfStale()
+        }
+        .onAppear { app.refreshHomeIfStale() }
+    }
+
+    private var home: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if let err = app.homeError {
@@ -31,22 +49,7 @@ struct HomeView: View {
         .overlayCompat {
             if app.isLoading && app.continueWatching.isEmpty { OrangeSpinner() }
         }
-        // Server name small in the top-left corner instead of a big title taking a third of the screen.
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationTitle("")
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Text(app.server?.name ?? "").font(.caption.weight(.semibold)).foregroundColor(.secondary)
-            }
-        }
         .refreshableCompat { await app.refreshHome() }
-        .taskCompat {
-            if app.sections.isEmpty { await app.refreshHome() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            app.refreshHomeIfStale()
-        }
-        .onAppear { app.refreshHomeIfStale() }
     }
 }
 

@@ -78,6 +78,7 @@ struct LibraryGridView: View {
     private var sorts: [Sort] { Sort.allCases.filter { $0 != .newestEpisode || section.type == "show" } }
     @State private var unwatchedOnly = false
     @State private var error: String?
+    @State private var loadedKey = ""
 
     private let pageSize = 60
     private let columns = [GridItem(.adaptive(minimum: 105), spacing: 14)]
@@ -107,7 +108,14 @@ struct LibraryGridView: View {
                 Image(systemName: "line.horizontal.3.decrease.circle")
             }
         }
-        .taskCompat(id: "\(sort.rawValue)-\(unwatchedOnly)") { await reload() }
+        // Runs again every time the grid reappears (coming back from an info page): only load when the sort or
+        // filter changed, so the list and its scroll position stay where you left them.
+        .taskCompat(id: "\(sort.rawValue)-\(unwatchedOnly)") {
+            let key = "\(sort.rawValue)-\(unwatchedOnly)"
+            if loadedKey == key && !items.isEmpty { return }
+            loadedKey = key
+            await reload()
+        }
         .refreshableCompat { await reload() }
     }
 

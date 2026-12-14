@@ -62,8 +62,6 @@ struct MainTabs: View {
                 .tabItem { Label("Discover", systemImage: "safari") }.tag(4)
             NavStack { LibrariesView() }.miniPlayerSpace()
                 .tabItem { Label("Libraries", systemImage: "square.grid.2x2") }.tag(1)
-            NavStack { SearchView() }.miniPlayerSpace()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(2)
             NavStack { SettingsView() }.miniPlayerSpace()
                 .tabItem { Label("Settings", systemImage: "gear") }.tag(3)
         }

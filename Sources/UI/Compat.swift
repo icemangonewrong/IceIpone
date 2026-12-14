@@ -165,6 +165,17 @@ extension View {
         }
     }
 
+    /// Home's search: hidden until you pull down (iOS 15+); a field at the top on iOS 14.
+    @ViewBuilder
+    func homeSearch(text: Binding<String>) -> some View {
+        if #available(iOS 15.0, *) {
+            searchable(text: text, placement: .navigationBarDrawer(displayMode: .automatic),
+                       prompt: Text("Search your library or find something to add"))
+        } else {
+            searchCompat(text: text, prompt: "Search your library or find something to add")
+        }
+    }
+
     /// Half-height sheet on iOS 16+; full sheet on older iOS.
     @ViewBuilder
     func sheetHeight(_ height: CGFloat) -> some View {

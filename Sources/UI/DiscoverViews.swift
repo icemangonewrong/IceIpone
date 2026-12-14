@@ -444,6 +444,7 @@ struct GridSource {
 }
 
 struct SeerrGridView: View {
+    @State private var loadedKey = ""
     @EnvironmentObject var app: AppState
     let title: String
     let kinds: [String]
@@ -504,7 +505,13 @@ struct SeerrGridView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .taskCompat(id: "\(current)|\(sort)") { await reload() }
+        .taskCompat(id: "\(current)|\(sort)") {
+            // Again on every return from a title's page: only reload when the kind or sort changed (keeps the scroll spot).
+            let key = "\(current)|\(sort)"
+            if loadedKey == key && !items.isEmpty { return }
+            loadedKey = key
+            await reload()
+        }
     }
 
     private var current: String { kind.isEmpty ? kinds[0] : kind }
