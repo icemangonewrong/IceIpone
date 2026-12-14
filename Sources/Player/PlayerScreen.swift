@@ -93,7 +93,17 @@ private struct PlayerView: View {
                 }
 
                 Group {
-                    if playback.waitingForSignal {
+                    if playback.isBuffering && playback.serverRefusal != 0 && !playback.offline {
+                        VStack(spacing: 14) {
+                            OrangeSpinner(size: 56)
+                            Text(playback.serverRefusal == 503 ? "Plex is refusing this file (503) — trying again"
+                                 : playback.serverRefusal == 404 ? "The file is missing on the server (404) — trying again"
+                                 : "The server answered \(playback.serverRefusal) — trying again")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .bg(.black.opacity(0.6), Capsule())
+                        }
+                    } else if playback.waitingForSignal {
                         VStack(spacing: 14) {
                             OrangeSpinner(size: 56)
                             Text("No signal — will pick up where it left off")
@@ -623,7 +633,9 @@ private struct CloseButton: View {
 
 private struct ErrorPanel: View {
     @EnvironmentObject var playback: PlaybackManager
+    @EnvironmentObject var app: AppState
     let message: String
+    @State private var replacing: PlexItem?
 
     var body: some View {
         VStack(spacing: 16) {
@@ -633,8 +645,21 @@ private struct ErrorPanel: View {
                 Button("Play on this iPhone") { playback.castBackToPhone() }
                     .prominentButton().iceTint(Color.ice)
             }
+            switch playback.errorFix {
+            case .removeDeadCopy?:
+                Button("Remove the deleted copy") { Task { await playback.removeDeadCopy() } }
+                    .prominentButton().iceTint(Color.ice)
+            case .replace(let item)?:
+                Button("Replace this copy…") { replacing = item }
+                    .prominentButton().iceTint(Color.gray)
+            case nil:
+                EmptyView()
+            }
             Button("Close") { Task { await playback.stop() } }
                 .prominentButton().iceTint(Color.ice)
+        }
+        .sheet(item: $replacing) { item in
+            ReplaceView(item: item).environmentObject(app).environmentObject(playback)
         }
         .foregroundColor(.white)
         .padding(24)

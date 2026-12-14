@@ -64,7 +64,10 @@ struct PlayableDetailView: View {
                     header
                     PlayButtons(item: d)
                     DownloadButton(item: d, wide: true)
-                    WatchedButton(item: d, working: $working) { await load() }
+                    HStack(spacing: 10) {
+                        WatchedButton(item: d, working: $working) { await load() }
+                        ReplaceButton(item: d)
+                    }
 
                     CastRowView(people: plexCast(d))
 
@@ -542,7 +545,7 @@ private struct FileInfoView: View {
     let item: PlexItem
 
     var body: some View {
-        if let m = item.Media?.first {
+        if let m = item.chosenMedium {
             VStack(alignment: .leading, spacing: 8) {
                 Text("File").font(.headline)
                 VStack(alignment: .leading, spacing: 6) {

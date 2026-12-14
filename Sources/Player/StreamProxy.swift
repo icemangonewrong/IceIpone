@@ -15,11 +15,15 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         var bufferedBytes: Int64 = 0
         var offline = false
         var bytesPerSecond: Double = 1
+        /// The server's last answer when it refused the file (503, 404…); 0 while it sends data.
+        var refused: Int = 0
     }
 
     // MARK: - Configuration
 
     private let q = DispatchQueue(label: "carplex.proxy")
+    private var refusedCode = 0
+    private var refusedCount = 0
     private let remote: URL
     /// A finished download: every byte comes from this file and nothing is downloaded.
     private let localFile: URL?
@@ -396,7 +400,8 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     func snapshot() -> Snapshot {
         q.sync {
-            Snapshot(bufferedBytes: available(from: readPos), offline: offline, bytesPerSecond: bytesPerSecond)
+            Snapshot(bufferedBytes: available(from: readPos), offline: offline, bytesPerSecond: bytesPerSecond,
+                     refused: refusedCode)
         }
     }
 
@@ -733,6 +738,14 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         } else {
             if code == 206 {
                 IceLog.info("proxy: server sent the wrong part (\(http?.value(forHTTPHeaderField: "Content-Range") ?? "no Content-Range") for byte \(taskStart)); asking again")
+            } else {
+                // Refused (503: Plex prefers another version; 404: file gone…). Logged when it changes and then
+                // every 20th time, so it's never invisible but doesn't flood the log.
+                refusedCount += 1
+                if code != refusedCode || refusedCount % 20 == 0 {
+                    IceLog.info("proxy: server answered \(code) instead of the video (byte \(taskStart), \(refusedCount)× so far); asking again")
+                }
+                refusedCode = code
             }
             completionHandler(.cancel)
             task = nil
@@ -764,6 +777,11 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         } else if Int64(data.count) >= room {
             data = data.prefix(Int(room))          // never past what this answer promised
             reachedEnd = true
+        }
+        if refusedCode != 0 {
+            IceLog.info("proxy: server is sending the video again (after \(refusedCount) refusals)")
+            refusedCode = 0
+            refusedCount = 0
         }
         store(data, at: downloadPos)
         downloadPos += Int64(data.count)

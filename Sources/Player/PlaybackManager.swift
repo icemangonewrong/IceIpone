@@ -29,6 +29,14 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Seconds of video downloaded past the current position.
     @Published private(set) var bufferedAhead: Double = 0
     @Published private(set) var errorMessage: String?
+    /// A fix Ice can offer on the error screen.
+    enum ErrorFix {
+        case removeDeadCopy(item: PlexItem, mediaIDs: [Int], fromStart: Bool)
+        case replace(PlexItem)
+    }
+    @Published private(set) var errorFix: ErrorFix?
+    /// The server refuses the file (503, 404…) while it should be playing: shown instead of a bare spinner.
+    @Published private(set) var serverRefusal = 0
     /// The download from Plex is failing (no signal). Playback continues from the cache.
     @Published private(set) var offline = false
     /// Out of signal AND out of cached video: we're waiting for coverage.
@@ -182,6 +190,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         let gen = playGen
         warmGen &+= 1          // a warm-up still on its way is no longer wanted once Play is tapped
         errorMessage = nil
+        errorFix = nil
         showPlayerUI = true
         var target = item
         if item.type == "show" {
@@ -210,10 +219,28 @@ final class PlaybackManager: NSObject, ObservableObject {
                 return first
             }
         } else {
-            fresh = try? await client.metadata(key)
+            fresh = try? await client.metadata(key, checkFiles: true)
         }
         guard gen == playGen else { return }
         if let fresh { target = fresh }
+        // The version Plex will really send (it refuses the others with 503); a version whose file is gone is
+        // never the one tried.
+        if downloaded == nil, fresh != nil {
+            let (picked, check) = await c.chooseVersion(target)
+            guard gen == playGen else { return }
+            target = picked
+            if let p = PlexClient.versionProblem(target, check) {
+                await stop(reportOnly: true)
+                guard gen == playGen else { return }
+                switch p.kind {
+                case .dead: errorFix = .removeDeadCopy(item: target, mediaIDs: p.deadIDs, fromStart: fromStart)
+                case .missing: errorFix = nil      // also what a storage outage looks like: never offer Replace
+                case .refused, .other: errorFix = .replace(target)
+                }
+                errorMessage = p.message
+                return
+            }
+        }
         if downloaded != nil, fresh == nil, let saved = Downloads.shared.entry(key)?.asItem() {
             target = saved
         }
@@ -422,6 +449,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Stops playback and saves the position to Plex.
     func stop(reportOnly: Bool = false) async {
         if !reportOnly {
+            errorFix = nil
             playGen &+= 1          // closing the player cancels any start still on its way
             warmGen &+= 1          // ...and any warm-up still starting
             showPlayerUI = false
@@ -470,6 +498,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         isBuffering = false
         offline = false
         waitingForSignal = false
+        serverRefusal = 0
         bufferedAhead = 0
         wantsPlay = false
         restartPending = false
@@ -707,8 +736,12 @@ final class PlaybackManager: NSObject, ObservableObject {
         if !hasPlayedSinceStart {
             restartsWithoutPlaying += 1
             if restartsWithoutPlaying > 3 {
-                errorMessage = isLive ? "This channel couldn't be played. It may be off the air, or the provider is busy."
-                                      : "This video couldn't be played."
+                if isLive {
+                    errorMessage = "This channel couldn't be played. It may be off the air, or the provider is busy."
+                } else {
+                    errorMessage = "This video couldn't be played. Checking why…"
+                    if let item = current { Task { await explainFailure(item) } }
+                }
                 return
             }
         }
@@ -815,6 +848,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         if let snap = proxy?.snapshot() {
             bufferedAhead = Double(snap.bufferedBytes) / snap.bytesPerSecond
             offline = snap.offline
+            if serverRefusal != snap.refused { serverRefusal = snap.refused }
         }
         let stalled = wantsPlay && !heldForMotion && Date().timeIntervalSince(lastProgress) > 1.5
         isBuffering = stalled
@@ -1593,6 +1627,52 @@ final class PlaybackManager: NSObject, ObservableObject {
             Task { do { try await DLNA.seek(dev, to: t) } catch { IceLog.info("CAST: seek refused: \(error.localizedDescription)") } }
         }
         reportNow()
+    }
+
+    /// The video never started: ask Plex for it again (1 KB) to say why, instead of a guess.
+    private func explainFailure(_ item: PlexItem) async {
+        if Downloads.shared.localFile(item.ratingKey.value) != nil {
+            errorMessage = "This downloaded video couldn't be played. The file on the phone may be damaged."
+            return
+        }
+        guard let key = item.firstPart?.key else { return }
+        do {
+            let code = try await client.probePart(key)
+            guard current?.ratingKey == item.ratingKey || current == nil else { return }
+            IceLog.info("Never started: Plex answers \(code) for the file")
+            switch code {
+            case 200, 206:
+                errorMessage = "Your server is reachable but isn't sending this video. The file may be damaged."
+                errorFix = .replace(item)
+            case 404:
+                errorMessage = "This video's file is missing on the server. (If every video says this, the server's storage is down.)"
+            case 503:
+                errorMessage = "Plex refused to send this video (503)."
+                errorFix = .replace(item)
+            default:
+                errorMessage = "Plex answered \(code) for this video instead of sending it."
+                errorFix = .replace(item)
+            }
+        } catch {
+            IceLog.info("Never started: can't reach the server (\(error.localizedDescription))")
+            errorMessage = "Can't reach your Plex server. Check the connection (WireGuard) and try again."
+        }
+    }
+
+    /// Error screen: remove the version whose file is gone from Plex, then play again.
+    func removeDeadCopy() async {
+        guard case .removeDeadCopy(let item, let ids, let fromStart)? = errorFix else { return }
+        errorFix = nil
+        errorMessage = nil
+        do {
+            for id in ids {
+                try await client.deleteVersion(itemKey: item.ratingKey.value, mediaID: id)
+                IceLog.info("Removed the deleted copy (media \(id)) of \(item.displayTitle) from Plex")
+            }
+            await play(item, fromStart: fromStart)
+        } catch {
+            errorMessage = "Couldn't remove it from Plex: \(error.localizedDescription)"
+        }
     }
 
     private func castFailed(_ message: String) {

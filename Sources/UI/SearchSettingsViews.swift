@@ -261,6 +261,7 @@ struct SettingsView: View {
             }
 
             SeerrSettingsSection()
+            ReplaceSettingsSection()
 
             Section(header: Text("Log file"), footer: Text("Ice keeps a log of what the player does: freezes, reconnects, pausing, connection drops. If something goes wrong, share it (Messages, Mail, Files) and send it in.")) {
                 Button("Share log file") { shareLog() }
@@ -305,6 +306,38 @@ struct SeerrSettingsSection: View {
             if !result.isEmpty { Text(result).font(.footnote).foregroundColor(.secondary) }
         }
         .onDisappear { SeerrClient.savedURL = url }
+    }
+}
+
+
+struct ReplaceSettingsSection: View {
+    @EnvironmentObject var app: AppState
+    @AppStorage("radarrUrl") private var radarrUrl = ""
+    @AppStorage("radarrKey") private var radarrKey = ""
+    @AppStorage("sonarrUrl") private var sonarrUrl = ""
+    @AppStorage("sonarrKey") private var sonarrKey = ""
+    @State private var result = ""
+
+    var body: some View {
+        Section(header: Text("Replace copies (Radarr / Sonarr)"),
+                footer: Text("\"Replace copy…\" on a movie or episode deletes a bad file, blocklists it and gets another. Ice gets the Radarr and Sonarr addresses and keys from Seerr; fill these in only if that doesn't work.")) {
+            TextField("Radarr address (from Seerr)", text: $radarrUrl)
+                .keyboardType(.URL).autocapitalization(.none).disableAutocorrection(true)
+            SecureField("Radarr API key (from Seerr)", text: $radarrKey)
+            TextField("Sonarr address (from Seerr)", text: $sonarrUrl)
+                .keyboardType(.URL).autocapitalization(.none).disableAutocorrection(true)
+            SecureField("Sonarr API key (from Seerr)", text: $sonarrKey)
+            Button("Test") {
+                Arr.forget()
+                result = "Checking…"
+                Task { @MainActor in
+                    let found = await Arr.servers(seerr: seerr(app))
+                    result = found.isEmpty ? "None found. Check Seerr, or fill these in."
+                        : found.map { "\($0.name) at \($0.base)" }.joined(separator: ", ")
+                }
+            }
+            if !result.isEmpty { Text(result).font(.footnote).foregroundColor(.secondary) }
+        }
     }
 }
 

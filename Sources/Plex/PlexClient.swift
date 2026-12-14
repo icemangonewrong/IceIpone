@@ -285,10 +285,110 @@ final class PlexClient {
         try decodeItems(try await serverGET("/library/metadata/\(ratingKey)/children"))
     }
 
-    /// Fresh copy of one item (to get the latest resume position).
-    func metadata(_ ratingKey: String) async throws -> PlexItem? {
+    /// Fresh copy of one item (to get the latest resume position). checkFiles: Plex also says, per version,
+    /// whether its file is still there (exists=false when not).
+    func metadata(_ ratingKey: String, checkFiles: Bool = false) async throws -> PlexItem? {
         if ratingKey.hasPrefix("live:") { return nil }       // Live TV channel: nothing on Plex
-        return try decodeItems(try await serverGET("/library/metadata/\(ratingKey)")).first
+        let q = checkFiles ? [URLQueryItem(name: "checkFiles", value: "1")] : []
+        return try decodeItems(try await serverGET("/library/metadata/\(ratingKey)", query: q)).first
+    }
+
+    // MARK: - Which version to play
+
+    struct VersionCheck {
+        var ok = false
+        var codes: [Int: String] = [:]
+        var dead: [Int] = []
+        var refused: [Int] = []
+        var unreachable = false
+    }
+
+    /// Plex won't send any version: what's wrong, in plain words.
+    struct VersionProblem {
+        enum Kind { case dead, missing, refused, other }
+        let kind: Kind
+        let message: String
+        let deadIDs: [Int]
+    }
+
+    /// Asks Plex for the first 1 KB of a file, as the player would. 206/200 = Plex sends it; 503 = Plex refuses
+    /// it (it would play a different version); 404 = the file is gone. Throws if the server can't be reached.
+    func probePart(_ key: String) async throws -> Int {
+        guard let server, let url = URL(string: server.baseURL + key) else { throw PlexError.noServer }
+        var r = request(url, token: server.accessToken, timeout: 10)
+        r.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        let (_, resp) = try await session.dataCompat(for: r)
+        return (resp as? HTTPURLResponse)?.statusCode ?? 0
+    }
+
+    /// Picks the version Plex will actually send: versions whose file is gone are skipped, the rest are tried
+    /// with a 1 KB request, and the first one Plex sends is chosen (item.firstPart then points at it).
+    func chooseVersion(_ item: PlexItem) async -> (PlexItem, VersionCheck) {
+        var item = item
+        var c = VersionCheck()
+        let media = item.Media ?? []
+        guard !media.isEmpty else { return (item, c) }
+        var alive: [Int] = []
+        for (i, m) in media.enumerated() {
+            if m.Part?.first?.exists == false { c.dead.append(i); c.codes[i] = "missing" } else { alive.append(i) }
+        }
+        for i in alive {
+            guard let key = media[i].Part?.first?.key else { continue }
+            do {
+                let code = try await probePart(key)
+                c.codes[i] = String(code)
+                if code == 200 || code == 206 { item.chosenMedia = i; c.ok = true; break }
+                if code == 503 { c.refused.append(i) }
+            } catch {
+                c.codes[i] = (error as? URLError).map { "error \($0.code.rawValue)" } ?? "error"
+                c.unreachable = true
+                break
+            }
+        }
+        if !c.ok, !c.unreachable, let first = alive.first { item.chosenMedia = first }
+        let line = media.indices.map { i -> String in
+            let f = (media[i].Part?.first?.file ?? "").components(separatedBy: "/").last ?? ""
+            return "\(i): \(f) -> \(c.codes[i] ?? "not tried")"
+        }.joined(separator: "; ")
+        IceLog.info("Versions of \(item.displayTitle): \(line)")
+        return (item, c)
+    }
+
+    static func versionProblem(_ item: PlexItem, _ c: VersionCheck) -> VersionProblem? {
+        let media = item.Media ?? []
+        if c.ok || c.unreachable || media.isEmpty { return nil }
+        func name(_ i: Int) -> String { (media[i].Part?.first?.file ?? "").components(separatedBy: "/").last ?? "" }
+        let alive = media.indices.filter { !c.dead.contains($0) }
+        if !c.dead.isEmpty && !c.refused.isEmpty {
+            return VersionProblem(kind: .dead,
+                message: "Plex is holding on to a copy of this video whose file was deleted (\(c.dead.map(name).joined(separator: ", "))), so it won't send the good copy. Remove the deleted copy from Plex to play it.",
+                deadIDs: c.dead.compactMap { media[$0].id })
+        }
+        if alive.isEmpty || alive.allSatisfy({ c.codes[$0] == "404" }) {
+            return VersionProblem(kind: .missing,
+                message: "This video's file is missing on the server. (If every video says this, the server's storage is down.)",
+                deadIDs: [])
+        }
+        if !c.refused.isEmpty {
+            return VersionProblem(kind: .refused, message: "Plex refused to send this video (503).", deadIDs: [])
+        }
+        let code = alive.compactMap { c.codes[$0] }.first ?? "?"
+        return VersionProblem(kind: .other, message: "Plex answered \(code) for this video instead of sending it.", deadIDs: [])
+    }
+
+    /// Removes one version from Plex (Plex's own "Delete" for a version). Only used for a version whose file is
+    /// already gone, so nothing on disk is touched.
+    func deleteVersion(itemKey: String, mediaID: Int) async throws {
+        try await serverSend("DELETE", "/library/metadata/\(itemKey)/media/\(mediaID)")
+    }
+
+    func refreshItem(_ key: String) async {
+        try? await serverSend("PUT", "/library/metadata/\(key)/refresh")
+    }
+
+    private func serverSend(_ method: String, _ path: String) async throws {
+        guard let server, let url = URL(string: server.baseURL + path) else { throw PlexError.noServer }
+        _ = try await send(request(url, method: method, token: server.accessToken, timeout: 15))
     }
 
     /// Next unwatched (or in-progress) episode of a show, for a "Play" button on a show.

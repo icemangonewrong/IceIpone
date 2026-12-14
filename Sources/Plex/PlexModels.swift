@@ -138,6 +138,10 @@ struct PlexHub: Decodable, Identifiable {
 struct PlexPart: Decodable, Hashable {
     let id: Int?
     let key: String?
+    /// The file's path on the server.
+    let file: String?
+    /// Only with checkFiles=1: false when the file is gone (Plex still lists it until its trash is emptied).
+    let exists: Bool?
     let container: String?
     let duration: Int?
     let size: Int64?
@@ -176,6 +180,7 @@ struct PlexMarker: Decodable, Hashable {
 }
 
 struct PlexMedia: Decodable, Hashable {
+    let id: Int?
     let container: String?
     let videoCodec: String?
     let audioCodec: String?
@@ -328,8 +333,15 @@ struct PlexItem: Decodable, Identifiable, Hashable {
         return (viewCount ?? 0) > 0
     }
 
-    var firstPart: PlexPart? { Media?.first?.Part?.first }
-    var container: String? { Media?.first?.container ?? firstPart?.container }
+    /// The version Ice plays (picked by PlexClient.chooseVersion: the one Plex will really send). Not in Plex's JSON.
+    var chosenMedia: Int? = nil
+    var chosenMedium: PlexMedia? {
+        guard let m = Media, !m.isEmpty else { return nil }
+        let i = chosenMedia ?? 0
+        return i >= 0 && i < m.count ? m[i] : m[0]
+    }
+    var firstPart: PlexPart? { chosenMedium?.Part?.first }
+    var container: String? { chosenMedium?.container ?? firstPart?.container }
 
     static func == (lhs: PlexItem, rhs: PlexItem) -> Bool { lhs.ratingKey == rhs.ratingKey }
     func hash(into hasher: inout Hasher) { hasher.combine(ratingKey) }
