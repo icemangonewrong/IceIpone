@@ -1124,7 +1124,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         let startAt: Double? = credits?.start ?? (duration > 180 ? duration - 30 : nil)
         if upNextCancelled, let s = startAt, t < s { upNextCancelled = false }  // rewound out of the credits
 
-        if let next = nextItem, !upNextCancelled, let s = startAt, t >= s, duration - t > 1 {
+        // Casting: no early jump at the credits. The countdown only shows on the phone, so on the car screen
+        // the episode just looked cut off (Dec 15, ~18 s early). It moves on when the video really ends.
+        if castDevice == nil, let next = nextItem, !upNextCancelled, let s = startAt, t >= s, duration - t > 1 {
             if upNextDeadline == nil {
                 upNextDeadline = Date().addingTimeInterval(Double(Self.upNextCountdown))
             } else if (!wantsPlay || isBuffering), let left = upNextSeconds {
@@ -1540,8 +1542,10 @@ final class PlaybackManager: NSObject, ObservableObject {
         // Never got going: hand it the file once more (often Plex was just slow to answer), then give up. No
         // converted-stream fallback: transcoding is off on the server, so it couldn't work.
         let waited = Date().timeIntervalSince(castStartedAt)
-        if !castSawPlaying && (waited > 60 || (waited > 25 && st != "TRANSITIONING")) {
-            if castStartRetries < 1 {
+        // (Dec 15: the next episode's download stalled at the start; handing it over after 10 s instead of 25
+        // gets it going before it looks dead.)
+        if !castSawPlaying && (waited > 60 || (waited > 10 && st != "TRANSITIONING")) {
+            if castStartRetries < 2 {
                 castStartRetries += 1
                 IceLog.info("CAST: \(dev.name) didn't start the file (state \(st)); handing it over once more")
                 showToast("Trying again…")

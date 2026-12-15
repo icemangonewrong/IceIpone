@@ -83,6 +83,8 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var stopped = false
     private var offlineSince: Date?
     private var lastDataAt = Date()
+    /// When this proxy started: the first seconds of a video get quicker restarts and a note of each request.
+    private let bornAt = Date()
     private var stallTimer: DispatchSourceTimer?
     /// Restarts the download the moment the phone gets a connection back (instead of waiting for a retry).
     private var pathMonitor: NWPathMonitor?
@@ -240,8 +242,12 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
                     return
                 }
             }
-            guard Date().timeIntervalSince(self.lastDataAt) > 10 else { return }
-            IceLog.info("proxy: download got nothing for 10 s; starting it again")
+            // In the first 30 s (a video starting, e.g. the next episode while casting) a dead download is
+            // restarted after 4 s instead of 10: Dec 15 the phone sat 17 s on one while the screen waited.
+            let young = Date().timeIntervalSince(self.bornAt) < 30
+            let limit: TimeInterval = young ? 4 : 10
+            guard Date().timeIntervalSince(self.lastDataAt) > limit else { return }
+            IceLog.info("proxy: download got nothing for \(Int(limit)) s; starting it again")
             task.cancel()
             self.task = nil
             self.freshSession("nothing came back")
@@ -565,6 +571,9 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     // MARK: - Downloading from Plex
 
     private func runDownload(from pos: Int64) {
+        if Date().timeIntervalSince(bornAt) < 60 {
+            IceLog.info(String(format: "proxy: asking the server from byte %lld (%.1f s after start)", pos, Date().timeIntervalSince(bornAt)))
+        }
         guard !stopped, let session else { return }
         task?.cancel()
         task = nil
