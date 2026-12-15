@@ -1413,6 +1413,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                     url = local
                     castFromCache = true
                     p.setHideSubtitles(!castSubtitlesOn)
+                    p.setEnglishAudioOnly(true)    // the screen plays the file's default sound track, which may not be English
                 } else {
                     url = c.directURL(for: item)
                     castFromCache = false
@@ -1688,6 +1689,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Stop talking to the screen for this video (and stop the screen too when the player is closed).
     private func endCast(stopScreen: Bool) {
         keepAlive.stop()
+        proxy?.setEnglishAudioOnly(false)
         castPoll?.invalidate()
         castPoll = nil
         castGeneration += 1

@@ -388,6 +388,9 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     /// one on by itself. Only the one byte that says "subtitle" in each track's header changes, and only
     /// in what's sent; the saved file is untouched.
     func setHideSubtitles(_ on: Bool) { q.async { self.hideSubtitles = on } }
+    /// Casting: show the screen only the English sound when the file also has other languages (the screen plays
+    /// whichever track the file marks as default, and Ice can't pick a track for it).
+    func setEnglishAudioOnly(_ on: Bool) { q.async { self.englishAudioOnly = on } }
 
     /// Seconds of video on the phone starting at `seconds` into it (by the average bitrate).
     func secondsLoaded(at seconds: Double, duration: Double) -> Double {
@@ -712,9 +715,11 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             }
         }.resume()
     }
-    /// Casting: hide the file's subtitle tracks from the screen (MKV only; see subtitleTypeOffsets).
+    /// Casting: hide the file's subtitle tracks from the screen (MKV only; see trackTypeOffsets).
     private var hideSubtitles = false
+    private var englishAudioOnly = false
     var loggedHiddenCount = -1
+    var loggedAudioCount = -1
     private var speedSince = Date()
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
@@ -973,7 +978,9 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
         let n = min(avail, sendSize, job.end - job.pos)
         guard var data = readCached(at: job.pos, max: n), !data.isEmpty else { return }
-        if hideSubtitles, job.pos < headerScan { patchSubtitles(&data, at: job.pos) }
+        if (hideSubtitles || englishAudioOnly), job.pos < headerScan {
+            patchHeader(&data, at: job.pos, subtitles: hideSubtitles, audio: englishAudioOnly)
+        }
         job.sending = true
         job.conn.send(content: data, completion: .contentProcessed { [weak self] err in
             guard let self else { return }
@@ -1014,20 +1021,34 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 private let headerScan: Int64 = 4_000_000
 
 extension StreamProxy {
-    /// Changes TrackType "subtitle" (0x11) to "control" (0x20) for bytes being sent at `pos`.
-    func patchSubtitles(_ data: inout Data, at pos: Int64) {
+    /// For bytes being sent at `pos`: changes TrackType "subtitle" (0x11) and/or non-English "audio" (0x02) to
+    /// "control" (0x20), so the screen doesn't see those tracks. Same length, so nothing else in the file moves.
+    func patchHeader(_ data: inout Data, at pos: Int64, subtitles: Bool, audio: Bool) {
         guard mime == "video/x-matroska" else { return }
         let have = min(availableFromStart(), headerScan)
         guard have > 0, let head = readRange(0, have) else { return }
-        let offs = StreamProxy.subtitleTypeOffsets(head)
-        if offs.count != loggedHiddenCount {
-            loggedHiddenCount = offs.count
-            IceLog.info("Cast: hiding \(offs.count) subtitle track(s) from the screen")
+        let found = StreamProxy.trackTypeOffsets(head)
+        var offs: [(Int64, UInt8)] = []
+        if subtitles {
+            offs += found.subtitles.map { ($0, UInt8(0x11)) }
+            if found.subtitles.count != loggedHiddenCount {
+                loggedHiddenCount = found.subtitles.count
+                IceLog.info("Cast: hiding \(found.subtitles.count) subtitle track(s) from the screen")
+            }
+        }
+        if audio {
+            offs += found.foreignAudio.map { ($0, UInt8(0x02)) }
+            if found.foreignAudio.count != loggedAudioCount {
+                loggedAudioCount = found.foreignAudio.count
+                if !found.foreignAudio.isEmpty {
+                    IceLog.info("Cast: hiding \(found.foreignAudio.count) non-English sound track(s) from the screen (sound tracks: \(found.audioLanguages.joined(separator: ", ")))")
+                }
+            }
         }
         let base = data.startIndex
-        for o in offs where o >= pos && o < pos + Int64(data.count) {
+        for (o, was) in offs where o >= pos && o < pos + Int64(data.count) {
             let i = base + Int(o - pos)
-            if data[i] == 0x11 { data[i] = 0x20 }
+            if data[i] == was { data[i] = 0x20 }
         }
     }
 }
@@ -1047,8 +1068,17 @@ extension StreamProxy {
         return out
     }
 
-    /// Offsets of the TrackType byte of every subtitle track in an MKV header (as far as `d` reaches).
-    static func subtitleTypeOffsets(_ d: Data) -> [Int64] {
+    struct TrackTypes {
+        var subtitles: [Int64] = []
+        /// Non-English sound tracks, only when the file also has an English one (otherwise nothing is hidden).
+        var foreignAudio: [Int64] = []
+        var audioLanguages: [String] = []
+    }
+
+    /// Offsets of the TrackType byte of every subtitle track, and of every non-English sound track when there's
+    /// also an English one, in an MKV header (as far as `d` reaches). A track with no language is English (the
+    /// Matroska default) or unknown, and is never hidden.
+    static func trackTypeOffsets(_ d: Data) -> TrackTypes {
         let b = [UInt8](d)
         let n = b.count
 
@@ -1071,7 +1101,8 @@ extension StreamProxy {
             return (id, sz == allOnes ? nil : sz, i + il + sl)
         }
 
-        var out: [Int64] = []
+        var out = TrackTypes()
+        var audio: [(Int64, String)] = []
         guard let (ebml, ebmlSize, ebmlData) = element(0), ebml == 0x1A45DFA3, let es = ebmlSize else { return out }
         var i = ebmlData + Int(es)
         guard let (seg, segSize, segData) = element(i), seg == 0x18538067 else { return out }
@@ -1087,12 +1118,26 @@ extension StreamProxy {
                     let tend = tdata + Int(ts)
                     if tid == 0xAE {                      // TrackEntry
                         var e = tdata
+                        var typeAt = -1, type: UInt8 = 0, lang = "", bcp = ""
                         while e < min(tend, n), let (eid, esz, edata) = element(e), let ez = esz {
-                            if eid == 0x83, ez == 1, edata < n, b[edata] == 0x11 { out.append(Int64(edata)) }
+                            if eid == 0x83, ez == 1, edata < n { typeAt = edata; type = b[edata] }
+                            if eid == 0x22B59C || eid == 0x22B59D, edata + Int(ez) <= n {      // Language / LanguageBCP47
+                                let v = String(decoding: b[edata..<(edata + Int(ez))], as: UTF8.self)
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: "\0 ")).lowercased()
+                                if eid == 0x22B59C { lang = v } else { bcp = v }
+                            }
                             e = edata + Int(ez)
                         }
+                        if typeAt >= 0, type == 0x11 { out.subtitles.append(Int64(typeAt)) }
+                        if typeAt >= 0, type == 0x02 { audio.append((Int64(typeAt), bcp.isEmpty ? lang : bcp)) }
                     }
                     t = tend
+                }
+                func english(_ l: String) -> Bool { l.isEmpty || l == "und" || l == "eng" || l == "en" || l.hasPrefix("en-") }
+                out.audioLanguages = audio.map { $0.1.isEmpty ? "unmarked" : $0.1 }
+                if audio.contains(where: { english($0.1) && !$0.1.isEmpty && $0.1 != "und" })
+                    || audio.contains(where: { $0.1.isEmpty }) && audio.count > 1 {
+                    out.foreignAudio = audio.filter { !english($0.1) }.map { $0.0 }
                 }
                 break
             }
