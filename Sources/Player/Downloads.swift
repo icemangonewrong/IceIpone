@@ -324,7 +324,8 @@ final class Downloads: NSObject, ObservableObject {
             let dest = fileURL(entries[i])
             let actual = ((try? FileManager.default.attributesOfItem(atPath: dest.path)[.size]) as? NSNumber)?.int64Value ?? -1
             let want = entries[i].size
-            if want > 0, actual != want {
+            // An empty file is never a download, even when Plex gave no size to compare with.
+            if want > 0 ? actual != want : actual <= 0 {
                 try? FileManager.default.removeItem(at: dest)
                 try? FileManager.default.removeItem(at: Self.resumeFile(entries[i].key))
                 currentTask = nil; currentKey = nil; currentID = nil
@@ -353,7 +354,8 @@ final class Downloads: NSObject, ObservableObject {
                     return
                 }
                 entries[i].state = .failed
-                entries[i].note = "Downloaded \(actual) bytes but the video is \(want) bytes"
+                entries[i].note = want > 0 ? "Downloaded \(actual) bytes but the video is \(want) bytes"
+                                           : "The server sent an empty file"
                 save()
                 pump()
                 return
