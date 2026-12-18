@@ -29,6 +29,8 @@ struct DownloadEntry: Codable, Identifiable, Equatable {
     /// Where it last broke off, and how many times in a row at about that spot (a damaged file on the server).
     var failPos: Int64?
     var failCount: Int?
+    /// Finished downloads that came out a different size than the video (re-checked with Plex once).
+    var sizeRetries: Int?
 
     var fraction: Double { size > 0 ? min(Double(received) / Double(size), 1) : 0 }
     var fileName: String { "\(key).\(container ?? "mkv")" }
@@ -317,6 +319,47 @@ final class Downloads: NSObject, ObservableObject {
             return
         }
         if moved {
+            // Only a file of exactly the video's size counts as downloaded: a short or empty answer, or a file
+            // Plex replaced mid-download, must never sit there as a "done" video that won't play.
+            let dest = fileURL(entries[i])
+            let actual = ((try? FileManager.default.attributesOfItem(atPath: dest.path)[.size]) as? NSNumber)?.int64Value ?? -1
+            let want = entries[i].size
+            if want > 0, actual != want {
+                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.removeItem(at: Self.resumeFile(entries[i].key))
+                currentTask = nil; currentKey = nil; currentID = nil
+                let tries = (entries[i].sizeRetries ?? 0) + 1
+                entries[i].sizeRetries = tries
+                entries[i].received = 0
+                IceLog.info("Download: \(describe(entries[i])) came out \(actual) bytes, the video is \(want) (try \(tries))")
+                if tries <= 1 {
+                    // Maybe Plex has a different file for it now: take its current file and size, then again.
+                    entries[i].state = .queued
+                    entries[i].note = "Didn't come out the right size; checking with Plex and trying again"
+                    save()
+                    let key = entries[i].key
+                    Task { @MainActor in
+                        if let fresh = try? await self.client?.metadata(key), let part = fresh.firstPart,
+                           let pk = part.key, let sz = part.size, sz > 0,
+                           let j = self.entries.firstIndex(where: { $0.key == key }),
+                           pk != self.entries[j].partKey || sz != self.entries[j].size {
+                            IceLog.info("Download: \(self.describe(self.entries[j])) was replaced on Plex (now \(sz) bytes); downloading the new one")
+                            self.entries[j].partKey = pk
+                            self.entries[j].size = sz
+                            self.save()
+                        }
+                        self.pump()
+                    }
+                    return
+                }
+                entries[i].state = .failed
+                entries[i].note = "Downloaded \(actual) bytes but the video is \(want) bytes"
+                save()
+                pump()
+                return
+            }
+            if want <= 0, actual > 0 { entries[i].size = actual }
+            entries[i].sizeRetries = nil
             entries[i].state = .done
             entries[i].received = entries[i].size
             IceLog.info("Download: done \(describe(entries[i]))")
