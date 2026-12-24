@@ -148,6 +148,15 @@ final class PlaybackManager: NSObject, ObservableObject {
     private var reportTimer: Timer?
     private var watchdog: Timer?
     private let location = CLLocationManager()
+    private let calls = CallWatch()
+    /// Paused by Ice for a phone call (or another app taking the sound).
+    private var interrupted = false
+    /// …and it was a call, so opening Ice later may carry on (not after another app's music or video).
+    private var interruptedByCall = false
+    /// It was playing when that started: carry on by itself afterwards.
+    private var resumeAfterInterruption = false
+    /// The player was cut off by an interruption: it must be reopened, a plain play stays frozen.
+    private var needsReopen = false
 
     /// What the user wants (playing vs paused).
     private var wantsPlay = false
@@ -176,6 +185,78 @@ final class PlaybackManager: NSObject, ObservableObject {
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.audioRouteChanged() }
         }
+        calls.changed = { [weak self] on in
+            Task { @MainActor in
+                if on { self?.interruptionBegan("phone call") } else { self?.callsEnded() }
+            }
+        }
+        calls.start()
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            let info = n.userInfo ?? [:]
+            let type = (info[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let opts = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            // Reason 1 = "app was suspended": reported late, after coming back. Nothing is interrupting now.
+            let late = (info["AVAudioSessionInterruptionReasonKey"] as? UInt) == 1
+            Task { @MainActor in
+                guard let self, self.castDevice == nil else { return }
+                if type == .began, !late { self.interruptionBegan("another app took the sound") }
+                if type == .ended, !self.calls.onCall { self.interruptionEnded(resume: opts.contains(.shouldResume)) }
+            }
+        }
+        // iOS doesn't always report the end of an interruption: check when Ice is opened again.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.callsEnded() }
+        }
+    }
+
+    // MARK: - Phone calls
+
+    /// A call (or another app) takes over: pause here, on the AirPlay TV or on the car screen. Loading carries on.
+    private func interruptionBegan(_ why: String) {
+        guard isActive else { return }
+        // iOS may report the lost sound a moment before the call itself.
+        interruptedByCall = calls.onCall || (interrupted && interruptedByCall)
+        guard !interrupted else { return }
+        interrupted = true
+        if castDevice == nil { needsReopen = true }
+        resumeAfterInterruption = wantsPlay
+        IceLog.info("INTERRUPTED (\(why)) at \(ts(currentTime)); \(wantsPlay ? "pausing, will carry on afterwards" : "was already paused")")
+        guard wantsPlay else { return }
+        wantsPlay = false
+        isPlaying = false
+        restartPending = false          // a reopen on its way would only freeze during the call
+        lastProgress = Date()
+        if let dev = castDevice, !isLive {
+            Task { do { try await DLNA.pause(dev) } catch { IceLog.info("CAST: pause for the call refused: \(error.localizedDescription)") } }
+        } else if let av {
+            av.pause()
+        } else {
+            vlc?.pause()
+            pausedAt = Date()
+        }
+        reportNow()
+    }
+
+    private func callsEnded() {
+        guard interrupted, interruptedByCall else { return }
+        // A moment for iOS to hand the sound back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.calls.onCall else { return }
+                self.interruptionEnded(resume: true)
+            }
+        }
+    }
+
+    private func interruptionEnded(resume: Bool) {
+        guard interrupted else { return }
+        interrupted = false
+        let go = resume && resumeAfterInterruption && isActive && !wantsPlay && !heldForMotion
+        resumeAfterInterruption = false
+        IceLog.info("Interruption over; \(go ? "carrying on" : "staying paused") at \(ts(currentTime))")
+        if go { togglePlayPause() }
     }
 
     // MARK: - Start / stop
@@ -485,6 +566,9 @@ final class PlaybackManager: NSObject, ObservableObject {
         DispatchQueue.global(qos: .utility).async { oldProxy?.stop() }
 
         isActive = false
+        interrupted = false
+        resumeAfterInterruption = false
+        needsReopen = false
         current = nil
         let wasLive = isLive
         isLive = false
@@ -597,6 +681,16 @@ final class PlaybackManager: NSObject, ObservableObject {
     // MARK: - Controls
 
     func togglePlayPause() {
+        if interrupted, !wantsPlay {
+            if calls.onCall, castDevice == nil {
+                // The phone's sound belongs to the call: playing now would only freeze.
+                resumeAfterInterruption = true
+                showToast("On a call. Ice carries on when it ends.")
+                return
+            }
+            interrupted = false
+            resumeAfterInterruption = false
+        }
         if let dev = castDevice, isActive, !isLive {
             wantsPlay.toggle()
             isPlaying = wantsPlay
@@ -609,7 +703,12 @@ final class PlaybackManager: NSObject, ObservableObject {
             return
         }
         if let av {
-            if wantsPlay { wantsPlay = false; av.pause() } else { if heldForMotion { return }; wantsPlay = true; av.play() }
+            if wantsPlay { wantsPlay = false; av.pause() } else {
+                if heldForMotion { return }
+                if needsReopen { needsReopen = false; try? AVAudioSession.sharedInstance().setActive(true) }
+                wantsPlay = true
+                av.play()
+            }
             isPlaying = wantsPlay
             lastProgress = Date()
             reportNow()
@@ -627,7 +726,14 @@ final class PlaybackManager: NSObject, ObservableObject {
             let pausedFor = pausedAt.map { Date().timeIntervalSince($0) } ?? 0
             pausedAt = nil
             IceLog.info("You pressed play at \(ts(currentTime)) after \(Int(pausedFor)) s paused")
-            if pausedFor > 120 {
+            if needsReopen {
+                needsReopen = false
+                do { try AVAudioSession.sharedInstance().setActive(true) } catch {
+                    IceLog.info("Sound not handed back yet: \(error.localizedDescription)")
+                }
+                IceLog.info("After an interruption: reopening at \(ts(currentTime))")
+                restartVLC(now: true)
+            } else if pausedFor > 120 {
                 // After a long pause the connections behind the player may have gone stale (or iOS shut the
                 // phone's local server down while it sat locked). Reopen fresh at the same spot, like Plex does.
                 IceLog.info("Long pause: reopening at \(ts(currentTime))")
