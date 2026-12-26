@@ -83,6 +83,9 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var stopped = false
     private var offlineSince: Date?
     private var lastDataAt = Date()
+    /// When video last really came in (lastDataAt also restarts with every new try).
+    private var lastByteAt = Date()
+    private var lastNetCheck = Date.distantPast
     /// When this proxy started: the first seconds of a video get quicker restarts and a note of each request.
     private let bornAt = Date()
     private var stallTimer: DispatchSourceTimer?
@@ -111,7 +114,11 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
         var wanted = Int64(bytesPerSecond * max(aheadSeconds, 60))
         let free = StreamProxy.freeSpace()
         if free > 0 { wanted = min(wanted, max(free - 2_000_000_000, 200_000_000)) }
-        fullAheadLimit = min(wanted, 12_000_000_000)
+        // "Whole video" (aheadSeconds a day or more): up to the video's own size, however big.
+        fullAheadLimit = min(wanted, aheadSeconds >= 86_400 ? max(size, 1) : 12_000_000_000)
+        if preloadSeconds == nil, aheadSeconds >= 86_400 {
+            IceLog.info("Loading the whole video: \(size / 1_000_000) MB\(fullAheadLimit < size ? ", but the phone's storage only allows \(fullAheadLimit / 1_000_000) MB ahead" : "")")
+        }
         aheadLimit = fullAheadLimit
         if let pre = preloadSeconds {
             preloading = true
@@ -608,6 +615,12 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
 
     private func scheduleRetry() {
         guard !stopped, !retryPending else { return }
+        // Nothing for a while: note in the log whether it's the signal, or WireGuard / the server.
+        if refusedCode == 0, Date().timeIntervalSince(lastByteAt) > 15, Date().timeIntervalSince(lastNetCheck) > 60 {
+            lastNetCheck = Date()
+            let types = pathMonitor?.currentPath.availableInterfaces.map(\.type) ?? []
+            NetCheck.run(server: remote, interfaces: [.cellular, .wifi].filter { types.contains($0) })
+        }
         retryPending = true
         q.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, !self.stopped else { return }
@@ -797,6 +810,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             refusedCode = 0
             refusedCount = 0
         }
+        lastByteAt = Date()
         store(data, at: downloadPos)
         downloadPos += Int64(data.count)
         if reachedEnd && downloadPos < size {

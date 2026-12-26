@@ -30,7 +30,9 @@ final class AppState: ObservableObject {
     @Published var bufferMinutes: Int {
         didSet { UserDefaults.standard.set(bufferMinutes, forKey: Keys.bufferMinutes) }
     }
-    static let bufferChoices = [2, 5, 10, 20, 30]
+    static let bufferChoices = [2, 5, 10, 20, 30, 0]      // 0 = the whole video
+    /// The load-ahead setting in seconds (whole video = a day, which is always more than the video).
+    var aheadSeconds: Double { bufferMinutes == 0 ? 86_400 : Double(bufferMinutes * 60) }
     /// Tapping the video pauses/plays (otherwise a tap just shows or hides the controls).
     /// "steps" = double tap zooms in 3 steps then back; "pinch" = pinch to any size, drag to move.
     @Published var zoomMode: String {

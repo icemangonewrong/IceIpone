@@ -4,7 +4,18 @@ struct RootView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var playback: PlaybackManager
     @AppStorage(Accent.key) private var accentHex = Accent.defaultHex
-    @State private var tab = UserDefaults.standard.string(forKey: "startTab") == "livetv" && LiveTV.shared.configured ? 5 : 0
+    @State private var tab = RootView.startTab
+
+    /// The tab picked in Settings (Live TV only when a playlist is set up). Numbers are the tags in MainTabs.
+    private static var startTab: Int {
+        switch UserDefaults.standard.string(forKey: "startTab") ?? "home" {
+        case "livetv": return LiveTV.shared.configured ? 5 : 0
+        case "discover": return 4
+        case "libraries": return 1
+        case "settings": return 3
+        default: return 0
+        }
+    }
 
     var body: some View {
         Group {

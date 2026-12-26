@@ -192,9 +192,15 @@ struct SettingsView: View {
                         Text(LiveTV.shared.active?.name ?? "None").foregroundColor(.secondary)
                     }
                 }
+            }
+
+            Section(header: Text("Start screen"), footer: Text("The tab Ice opens on.")) {
                 Picker("Open Ice on", selection: $startTab) {
                     Text("Home").tag("home")
                     Text("Live TV").tag("livetv")
+                    Text("Discover").tag("discover")
+                    Text("Libraries").tag("libraries")
+                    Text("Settings").tag("settings")
                 }
             }
 
@@ -214,10 +220,10 @@ struct SettingsView: View {
                 }
             }
 
-            Section(header: Text("Buffering"), footer: Text("How much video to download ahead so it keeps playing through dead spots. It's saved on the phone's storage (not memory). Also keeps loading while paused, so you can pause before a known dead zone and let it fill up.")) {
+            Section(header: Text("Buffering"), footer: Text("How much video to download ahead so it keeps playing through dead spots. It's saved on the phone's storage (not memory). Also keeps loading while paused, so you can pause before a known dead zone and let it fill up. \"Whole video\" loads all of it, as far as the phone's free storage allows; it uses the data for the whole video even if you stop early.")) {
                 Picker("Load ahead", selection: $app.bufferMinutes) {
                     ForEach(AppState.bufferChoices, id: \.self) { m in
-                        Text("\(m) min").tag(m)
+                        Text(m == 0 ? "Whole video" : "\(m) min").tag(m)
                     }
                 }
             }

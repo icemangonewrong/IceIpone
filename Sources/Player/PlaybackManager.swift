@@ -383,6 +383,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         if let pre = preload, pre.key == target.ratingKey.value, pre.proxy.filePath == file {
             // Already preloaded: start from what's on the phone.
             preload = nil
+            IceLog.info("Starting from the preloaded part")
             pre.proxy.promote()
             proxy = pre.proxy
             url = pre.url
@@ -416,7 +417,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         // and saved videos cover dead zones there too.
         if proxy == nil, downloaded == nil, Self.airPlayRouteName() == nil, let size = target.firstPart?.size, size > 0, duration > 0 {
             let p = StreamProxy(remote: remote, size: size, duration: duration,
-                                aheadSeconds: Double(state.bufferMinutes * 60),
+                                aheadSeconds: state.aheadSeconds,
                                 container: target.container, key: target.ratingKey.value)
             let local = try? await p.start()
             guard gen == playGen else {
@@ -944,6 +945,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                 bufferedAhead = 0
             }
             updateMarkers()
+            preloadNextIfNeeded()
             return
         }
         if let av {
@@ -999,7 +1001,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             warmed = nil
             DispatchQueue.global(qos: .utility).async { w.proxy.stop() }
         }
-        let p = StreamProxy(remote: remote, size: size, duration: dur, aheadSeconds: Double(state.bufferMinutes * 60),
+        let p = StreamProxy(remote: remote, size: size, duration: dur, aheadSeconds: state.aheadSeconds,
                             container: item.container, preloadSeconds: 10, preloadAt: at,
                             key: item.ratingKey.value)
         warmedAt = at
@@ -1023,7 +1025,8 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// With 5 minutes or less left, fetch the first ~20 s of the next episode so it starts at once.
     /// Only while this episode has a comfortable cushion loaded, so it never stalls the one you're watching.
     private func preloadNextIfNeeded() {
-        guard castDevice == nil, let item = current, hasPlayedSinceStart, duration > 0, duration - currentTime <= 300 else { return }
+        guard castDevice == nil || castFromCache, let item = current, hasPlayedSinceStart,
+              duration > 0, duration - currentTime <= 300 else { return }
         let left = duration - currentTime
         // Last 5 minutes: keep loading this episode all the way to its end, whatever the buffer setting.
         proxy?.loadToEnd()
@@ -1031,13 +1034,15 @@ final class PlaybackManager: NSObject, ObservableObject {
         let key = next.ratingKey.value
         if let pre = preload, pre.key == key {
             // The next episode only loads once this one is loaded to the end, so it never takes its bandwidth.
-            pre.proxy.setAllowed(bufferedAhead >= max(left - 2, 0))
+            // A cast screen reads well ahead of what it shows, so there it's counted from the spot on screen.
+            let loaded = castDevice != nil ? (proxy?.secondsLoaded(at: currentTime, duration: duration) ?? 0) : bufferedAhead
+            pre.proxy.setAllowed(loaded >= max(left - 2, 0))
             return
         }
         guard preloadPending != key else { return }
         preloadPending = key
         let c = client
-        let minutes = state.bufferMinutes
+        let ahead = state.aheadSeconds
         Task {
             defer { if preloadPending == key { preloadPending = nil } }
             let full = (try? await c.details(key)) ?? next
@@ -1046,7 +1051,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                   let remote = c.directURL(for: full), let size = full.firstPart?.size, size > 0,
                   let dur = full.duration, dur > 0 else { return }
             let p = StreamProxy(remote: remote, size: size, duration: Double(dur) / 1000,
-                                aheadSeconds: Double(minutes * 60), container: full.container, preloadSeconds: 20,
+                                aheadSeconds: ahead, container: full.container, preloadSeconds: 20,
                                 key: full.ratingKey.value)
             guard let local = try? await p.start() else {
                 DispatchQueue.global(qos: .utility).async { p.stop() }
