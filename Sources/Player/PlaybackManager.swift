@@ -385,8 +385,19 @@ final class PlaybackManager: NSObject, ObservableObject {
             preload = nil
             IceLog.info("Starting from the preloaded part")
             pre.proxy.promote()
-            proxy = pre.proxy
-            url = pre.url
+            // The phone may have been asleep since: a server from before that can take the player's request and
+            // never answer. If it can't be restarted, a new one is made below.
+            let local = await pre.proxy.ensureListening(force: true)
+            guard gen == playGen else {
+                DispatchQueue.global(qos: .utility).async { pre.proxy.stop() }   // superseded while starting
+                return
+            }
+            if let local {
+                proxy = pre.proxy
+                url = local
+            } else {
+                DispatchQueue.global(qos: .utility).async { pre.proxy.stop() }
+            }
             if !fromInfoPage { preloadedExtras = (pre.key, pre.item, pre.after) }
         } else if let pre = preload {
             preload = nil
@@ -858,7 +869,8 @@ final class PlaybackManager: NSObject, ObservableObject {
             guard let self, self.isActive, self.restartPending else { return }
             Task { @MainActor in
                 // iOS may have shut the local server down in the background: bring it back (cache kept).
-                if let p = self.proxy, let url = await p.ensureListening() { self.mediaURL = url }
+                // Video is loaded but the player gets none of it: don't trust that it's up.
+                if let p = self.proxy, let url = await p.ensureListening(force: self.bufferedAhead > 5) { self.mediaURL = url }
                 guard self.isActive, self.restartPending else { return }
                 self.restartPending = false
                 self.vlc?.delegate = nil
@@ -973,6 +985,11 @@ final class PlaybackManager: NSObject, ObservableObject {
                 lastProgress = Date()     // give the reopen time before trying again
                 restartVLC(why: bufferedAhead > 5 ? "frozen with video loaded" : "stuck \(Int(stuck)) s")
             }
+        } else if stalled, !hasPlayedSinceStart, !isLive, proxy != nil, errorMessage == nil, !restartPending,
+                  bufferedAhead > 5, stuck > 10 {
+            // Never started, though the video is on the phone. (Nothing loaded yet = slow connection: keep waiting.)
+            lastProgress = Date()
+            restartVLC(now: true, why: "didn't start with video loaded")
         }
         updateMarkers()
         if hasPlayedSinceStart { applySubtitleChoice(); preferEnglishAudio() }

@@ -87,7 +87,7 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var lastByteAt = Date()
     private var lastNetCheck = Date.distantPast
     /// When this proxy started: the first seconds of a video get quicker restarts and a note of each request.
-    private let bornAt = Date()
+    private var bornAt = Date()
     private var stallTimer: DispatchSourceTimer?
     /// Restarts the download the moment the phone gets a connection back (instead of waiting for a retry).
     private var pathMonitor: NWPathMonitor?
@@ -275,11 +275,14 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
     private var currentURL: URL?
 
     /// The address to give the player, restarting the local server first if iOS shut it down. The cache is kept.
-    func ensureListening() async -> URL? {
-        if listening, let u = currentURL { return u }
+    /// `force`: restart it even if it says it's up. After the app was asleep it can look fine and never answer
+    /// (Dec 26: a video preloaded 22 min before Play loaded on and on, but the player never got any of it).
+    func ensureListening(force: Bool = false) async -> URL? {
+        if !force, listening, let u = currentURL { return u }
         if stopped { return nil }
-        IceLog.info("proxy: local server was shut down; restarting it")
+        IceLog.info(listening ? "proxy: restarting the local server to be sure it answers" : "proxy: local server was shut down; restarting it")
         q.sync {
+            listening = false
             listener?.cancel()
             listener = nil
             for job in jobs.values { job.conn.cancel() }
@@ -378,6 +381,11 @@ final class StreamProxy: NSObject, URLSessionDataDelegate {
             guard self.preloading else { return }
             self.preloading = false
             self.hold = false
+            // It starts now: quick restarts and the note of each request count from here. Connections to the
+            // server from a while ago are probably dead.
+            let idle = Date().timeIntervalSince(self.lastDataAt)
+            self.bornAt = Date()
+            if idle > 60 { self.freshSession("preloaded \(Int(idle)) s ago") }
             self.aheadLimit = self.fullAheadLimit
             // Stop any preload download; the player's reads decide what downloads next.
             self.task?.cancel()
