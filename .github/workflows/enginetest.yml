@@ -9,8 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-14]
-    timeout-minutes: 50
+        os: [macos-26, macos-15-intel]
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen ffmpeg >/dev/null 2>&1; xcodegen generate
@@ -34,7 +34,7 @@ jobs:
           ipad=$(xcrun simctl list devices available | grep -E "iPad" | grep -oE "[0-9A-F-]{36}" | head -1)
           for v in 3 4; do
             xcodebuild -project Ice.xcodeproj -scheme EngineTest$v -sdk iphonesimulator -configuration Release -derivedDataPath b$v \
-              -clonedSourcePackagesDirPath build/SourcePackages -destination "generic/platform=iOS Simulator" ARCHS=arm64 build > b$v.log 2>&1 || { grep -E "error:|fatal" b$v.log | sort -u | head -30; continue; }
+              -clonedSourcePackagesDirPath build/SourcePackages -destination "generic/platform=iOS Simulator" ARCHS=$(uname -m) build > b$v.log 2>&1 || { grep -E "error:|fatal" b$v.log | sort -u | head -30; continue; }
             app=$(ls -d b$v/Build/Products/Release-iphonesimulator/*.app)
             for d in $dev $ipad; do
               [ "$v" = 3 ] && [ "$d" = "$ipad" ] && continue

@@ -2,6 +2,9 @@ name: Build Ice (iPhone)
 
 on:
   push:
+    paths-ignore:
+      - 'EngineTest/**'
+      - '.github/workflows/enginetest.yml'
   workflow_dispatch:
 
 permissions:
