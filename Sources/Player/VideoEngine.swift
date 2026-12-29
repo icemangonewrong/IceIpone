@@ -48,14 +48,18 @@ final class VideoEngine: NSObject {
     // Proof that something really plays (see readTime).
     private var played = 0
     private var playedAt = Date()
+    private var goodTime = 0.0                      // the spot when something last played
+    private var paused = false
+    private var isLive = false
     #endif
 
-    init(url: URL, options given: [String], startAt: Double, view: UIView, autoPiP: Bool) {
+    init(url: URL, options given: [String], startAt: Double, live: Bool = false, view: UIView, autoPiP: Bool) {
         super.init()
         var options = given
         #if VLC4
         // VLC 4's start-time makes the video count from 0 at that spot (no going back before it): jump there instead.
         self.startAt = startAt > 1 ? startAt : nil
+        isLive = live
         let media = VLCMedia(url: url)!
         let s = PiPScreen(view: view, auto: autoPiP)
         s.engine = self
@@ -77,6 +81,8 @@ final class VideoEngine: NSObject {
     func play() {
         player.play()
         #if VLC4
+        paused = false
+        playedAt = Date()
         guard poll == nil, !closed else { return }
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.readTime() }
         RunLoop.main.add(t, forMode: .common)
@@ -84,7 +90,12 @@ final class VideoEngine: NSObject {
         #endif
     }
 
-    func pause() { player.pause() }
+    func pause() {
+        player.pause()
+        #if VLC4
+        paused = true
+        #endif
+    }
 
     /// Done with this video for good.
     func close() {
@@ -115,6 +126,8 @@ final class VideoEngine: NSObject {
 
     func seek(to seconds: Double) {
         #if VLC4
+        goodTime = seconds
+        playedAt = Date()
         seekTarget = seconds
         seekUntil = Date().addingTimeInterval(1.5)
         #endif
@@ -257,8 +270,18 @@ final class VideoEngine: NSObject {
         if let st = player.media?.statistics {
             // (VLCKit can hand back unset memory before there are numbers: never trap on them.)
             let n = Int(truncatingIfNeeded: st.displayedPictures) &+ Int(truncatingIfNeeded: st.playedAudioBuffers)
-            if n != played { played = n; playedAt = Date() }
-            if state == .playing, Date().timeIntervalSince(playedAt) > 1.5 { return }
+            let quiet = Date().timeIntervalSince(playedAt)
+            if n != played {
+                played = n
+                playedAt = Date()
+                if quiet > 2, state == .playing, !paused, !isLive, goodTime > 0, seekTarget == nil {
+                    // Data is back after a dry spell. VLC 4 would carry on where its clock ran to: go back to the spot.
+                    seek(to: goodTime)
+                    return
+                }
+            }
+            if state == .playing, !paused, Date().timeIntervalSince(playedAt) > 1.5 { return }
+            if playedAt.timeIntervalSinceNow > -0.3, let ms = player.time.value?.doubleValue, seekTarget == nil { goodTime = ms / 1000 }
         }
         guard let ms = player.time.value?.doubleValue, ms > 0 else { return }
         let t = ms / 1000

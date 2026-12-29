@@ -823,7 +823,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             // English audio first, whatever the file marks as default (VLC falls back to the default if none).
             ":audio-language=en,eng,English",
         ]
-        let player = VideoEngine(url: url, options: options, startAt: isLive ? 0 : seconds, view: videoView, autoPiP: state.autoPiP)
+        let player = VideoEngine(url: url, options: options, startAt: isLive ? 0 : seconds, live: isLive, view: videoView, autoPiP: state.autoPiP)
         player.onState = { [weak self, weak player] _ in
             MainActor.assumeIsolated { if let self, let player, self.vlc === player { self.vlcStateChanged() } }
         }

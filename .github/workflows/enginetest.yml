@@ -1,6 +1,9 @@
 name: Player test (simulator)
 on:
   workflow_dispatch:
+    inputs:
+      v:
+        default: '4 3'
   push:
     branches: [pip]
 jobs:
@@ -32,16 +35,16 @@ jobs:
         run: |
           dev=$(xcrun simctl list devices available | grep -E "iPhone|iPad Pro" | grep -oE "[0-9A-F-]{36}" | head -1)
           ipad=$(xcrun simctl list devices available | grep -E "iPad" | grep -oE "[0-9A-F-]{36}" | head -1)
-          for v in 4 3; do
+          for v in ${{ github.event.inputs.v || '4' }}; do
             xcodebuild -project Ice.xcodeproj -scheme EngineTest$v -sdk iphonesimulator -configuration Release -derivedDataPath b$v \
               -clonedSourcePackagesDirPath build/SourcePackages -destination "generic/platform=iOS Simulator" ARCHS=$(uname -m) build > b$v.log 2>&1 || { grep -E "error:|fatal" b$v.log | sort -u | head -30; continue; }
             app=$(ls -d b$v/Build/Products/Release-iphonesimulator/*.app)
             for d in $dev $ipad; do
-              [ "$v" = 3 ] && [ "$d" = "$ipad" ] && continue
+              [ "$v" = 4 ] && [ "$d" = "$dev" ] && continue
               xcrun simctl boot $d 2>/dev/null || true; xcrun simctl bootstatus $d >/dev/null || true; sleep 60
               xcrun simctl install $d $app
               echo "=== VLC $v on $d"
               perl -e 'alarm 400; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
-              grep "TEST" out.txt || true; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
+              grep "TEST" out.txt || true; tail -3 out.txt; find ~/Library/Logs/DiagnosticReports -name "EngineTest*" | while read c; do echo "CRASH $c"; python3 EngineTest/crash.py "$c"; done; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
             done
           done

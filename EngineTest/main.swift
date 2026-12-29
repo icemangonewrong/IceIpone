@@ -37,7 +37,8 @@ final class App: UIResponder, UIApplicationDelegate {
         return true
     }
 
-    func say(_ s: String) { print("TEST " + s); fflush(stdout) }
+    let t0 = Date()
+    func say(_ s: String) { print("TEST \(Int(Date().timeIntervalSince(t0)))s " + s); fflush(stdout) }
     func check(_ name: String, _ ok: Bool, _ detail: String = "") {
         if !ok { fails += 1 }
         say((ok ? "ok    " : "FAIL  ") + name + "  " + detail)
@@ -96,7 +97,14 @@ final class App: UIResponder, UIApplicationDelegate {
         e!.seek(to: 10); await wait(3)
         check("jump back", time > 9 && time < 14, "\(time)")
         if VideoEngine.hasPiP { say("pip ready: \(pipReady)") }
-        if pipReady { e!.startPiP(); await wait(5); say("pip on: \(pipOn)"); e!.stopPiP(); await wait(2); say("pip off again: \(!pipOn)") }
+        if pipReady { e!.startPiP(); await wait(5); check("small window opens", pipOn)
+            e!.pause(); await wait(2); e!.play(); await wait(2)
+            e!.stopPiP(); await until(20) { !self.pipOn }; check("small window closes", !pipOn)
+            await wait(2); e!.startPiP(); await until(10) { self.pipOn }; check("opens again", pipOn)
+            pipReady = false
+            open("a.mkv", start: 10); await until(20) { self.time > 11 }; check("next video while it's open", time > 11, "\(time) ready again \(pipReady)")
+            await until(10) { self.pipReady }
+        }
 
         e!.seek(to: 55); await until(30) { self.states.contains("ended") }; await wait(1)
         check("end reported once", states.filter { $0 == "ended" }.count == 1, "\(states) time \(time)")
@@ -113,11 +121,12 @@ final class App: UIResponder, UIApplicationDelegate {
         _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8099/go")!)
         await until(25) { self.time > t + 1.5 }
         check("carries on after the stall", time > t + 1.5, "\(t) → \(time) \(states)")
+        check("from the same spot", time < t + 6, "\(time)")
 
         open("nothing.mkv"); await until(15) { !self.states.isEmpty }
         check("bad address reports failure", states.contains("failed") || states.contains("ended"), "\(states)")
 
-        for i in 0..<12 { open("a.mkv", start: i * 3); await wait(0.6) }
+        for i in 0..<12 { open("a.mkv", start: i * 3); await wait(0.6); say("switch \(i)") }
         await until(40) { self.time > 33.5 }
         check("12 quick switches", states.contains("playing") && time > 32, "\(time)")
         e!.close(); e = nil; await wait(1)
