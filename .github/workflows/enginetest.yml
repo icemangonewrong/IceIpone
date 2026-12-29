@@ -38,10 +38,10 @@ jobs:
             app=$(ls -d b$v/Build/Products/Release-iphonesimulator/*.app)
             for d in $dev $ipad; do
               [ "$v" = 3 ] && [ "$d" = "$ipad" ] && continue
-              xcrun simctl boot $d 2>/dev/null || true; xcrun simctl bootstatus $d >/dev/null || true
+              xcrun simctl boot $d 2>/dev/null || true; xcrun simctl bootstatus $d >/dev/null || true; sleep 60
               xcrun simctl install $d $app
               echo "=== VLC $v on $d"
-              perl -e 'alarm 200; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
+              perl -e 'alarm 400; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
               grep "TEST" out.txt || true; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
             done
           done

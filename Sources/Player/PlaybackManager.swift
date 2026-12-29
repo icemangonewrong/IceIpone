@@ -815,7 +815,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     private func startVLC(at seconds: Double) {
         guard let url = mediaURL else { return }
-        var options = [
+        let options = [
             // The cache server is local, so VLC itself only needs a short buffer; starts fast.
             isLive ? ":network-caching=3000" : ":network-caching=1200",
             // Don't let VLC switch on a subtitle the file marks as default (we choose; see applySubtitleChoice).
@@ -823,8 +823,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             // English audio first, whatever the file marks as default (VLC falls back to the default if none).
             ":audio-language=en,eng,English",
         ]
-        if seconds > 1 && !isLive { options.append(":start-time=\(Int(seconds))") }
-        let player = VideoEngine(url: url, options: options, view: videoView, autoPiP: state.autoPiP)
+        let player = VideoEngine(url: url, options: options, startAt: isLive ? 0 : seconds, view: videoView, autoPiP: state.autoPiP)
         player.onState = { [weak self, weak player] _ in
             MainActor.assumeIsolated { if let self, let player, self.vlc === player { self.vlcStateChanged() } }
         }

@@ -41,11 +41,21 @@ final class VideoEngine: NSObject {
     private var numbers: [String: Int32] = [:]      // VLC 4 names tracks "audio/1"; the rest of Ice uses numbers
     private var seekTarget: Double?
     private var seekUntil = Date.distantPast
+    private var startAt: Double?
+    // Subtitles only when asked for: VLC 4 switches on tracks the file marks as default.
+    private var wantSubtitle: Int32 = -1
+    private var subtitlesBefore: Set<String>?       // an added file is on its way: select what's new
+    // Proof that something really plays (see readTime).
+    private var played = 0
+    private var playedAt = Date()
     #endif
 
-    init(url: URL, options: [String], view: UIView, autoPiP: Bool) {
+    init(url: URL, options given: [String], startAt: Double, view: UIView, autoPiP: Bool) {
         super.init()
+        var options = given
         #if VLC4
+        // VLC 4's start-time makes the video count from 0 at that spot (no going back before it): jump there instead.
+        self.startAt = startAt > 1 ? startAt : nil
         let media = VLCMedia(url: url)!
         let s = PiPScreen(view: view, auto: autoPiP)
         s.engine = self
@@ -55,6 +65,7 @@ final class VideoEngine: NSObject {
         player.timeChangeUpdateInterval = 86_400
         player.minimalTimePeriod = 200_000
         #else
+        if startAt > 1 { options.append(":start-time=\(Int(startAt))") }
         let media = VLCMedia(url: url)
         player.drawable = view
         #endif
@@ -115,6 +126,9 @@ final class VideoEngine: NSObject {
     func setSubtitleDelay(ms: Int) { player.currentVideoSubTitleDelay = ms * 1000 }
 
     func addSubtitle(_ url: URL, select: Bool) {
+        #if VLC4
+        if select { subtitlesBefore = Set(player.textTracks.map(\.trackId)) }
+        #endif
         _ = player.addPlaybackSlave(url, type: .subtitle, enforce: select)
     }
 
@@ -157,6 +171,8 @@ final class VideoEngine: NSObject {
     var subtitleTrack: Int32 {
         get { selected(player.textTracks) }
         set {
+            wantSubtitle = newValue
+            subtitlesBefore = nil
             if newValue < 0 { player.deselectAllTextTracks(); return }
             player.textTracks.first { number($0) == newValue }?.isSelectedExclusively = true
         }
@@ -221,8 +237,29 @@ final class VideoEngine: NSObject {
     }
 
     #if VLC4
+    private func checkSubtitles() {
+        let tracks = player.textTracks
+        if let before = subtitlesBefore {
+            guard let new = tracks.first(where: { !before.contains($0.trackId) }) else { return }
+            subtitlesBefore = nil
+            wantSubtitle = number(new)
+            new.isSelectedExclusively = true
+        } else if wantSubtitle < 0, tracks.contains(where: \.isSelected) {
+            player.deselectAllTextTracks()
+        }
+    }
+
     private func readTime() {
-        guard !closed, let ms = player.time.value?.doubleValue, ms > 0 else { return }
+        guard !closed else { return }
+        checkSubtitles()
+        // VLC 4's clock follows the sound output, which runs on while nothing comes in. Only believe it while
+        // pictures or sound are really being played.
+        if let st = player.media?.statistics {
+            let n = Int(st.displayedPictures) + Int(st.playedAudioBuffers)
+            if n != played { played = n; playedAt = Date() }
+            if state == .playing, Date().timeIntervalSince(playedAt) > 1.5 { return }
+        }
+        guard let ms = player.time.value?.doubleValue, ms > 0 else { return }
         let t = ms / 1000
         if let target = seekTarget {
             // Just after a jump VLC still gives the old spot for a moment.
@@ -265,7 +302,9 @@ extension VideoEngine: VLCMediaPlayerDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed else { return }
             switch newState {
-            case .playing: self.report(.playing)
+            case .opening, .playing:
+                if let at = self.startAt { self.startAt = nil; self.seek(to: at) }
+                if newState == .playing { self.playedAt = Date(); self.report(.playing) }
             case .stopped: if self.state != .failed, self.state != .idle { self.report(.ended) }
             case .error: self.report(.failed)
             default: break

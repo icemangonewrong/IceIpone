@@ -6,7 +6,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         n = self.path.strip("/")
-        if n == "go": go.set(); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
+        if n in ("go", "hold"): (go.set if n == "go" else go.clear)(); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers(); return
         p = os.path.join(D, "a.mkv" if n == "stall.mkv" else n)
         if not os.path.exists(p): self.send_error(404); return
         size = os.path.getsize(p); a, b = 0, size - 1
