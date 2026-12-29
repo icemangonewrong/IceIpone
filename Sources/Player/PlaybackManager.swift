@@ -930,9 +930,17 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// The button in the player: float the video and leave the full-screen player, so Ice can be used under it.
     func startPiP() {
         guard pipReady, let vlc else { return }
-        IceLog.info("PiP: button pressed at \(ts(currentTime))")
+        IceLog.info("PiP: button pressed at \(ts(currentTime)) (\(vlc.pipStatus))")
         pipFromButton = true
         vlc.startPiP()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.pipFromButton, !self.pipActive else { return }
+                self.pipFromButton = false
+                IceLog.info("PiP: didn't open (\(self.vlc?.pipStatus ?? "no video"))")
+                self.showToast("The small window didn't open. Try again in a moment.")
+            }
+        }
     }
 
     private func pipChanged(_ on: Bool) {

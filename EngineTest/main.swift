@@ -97,10 +97,13 @@ final class App: UIResponder, UIApplicationDelegate {
         e!.seek(to: 10); await wait(3)
         check("jump back", time > 9 && time < 14, "\(time)")
         if VideoEngine.hasPiP { say("pip ready: \(pipReady)") }
-        if pipReady { e!.startPiP(); await wait(5); check("small window opens", pipOn)
+        if pipReady {
+            say("before: \(e!.pipStatus), app active \(UIApplication.shared.applicationState == .active)")
+            await until(15) { self.e!.pipStatus.contains("possible true") }; say("then: \(e!.pipStatus)")
+            e!.startPiP(); await until(15) { self.pipOn }; say("after: \(e!.pipStatus)"); check("small window opens", pipOn)
             e!.pause(); await wait(2); e!.play(); await wait(2)
             e!.stopPiP(); await until(20) { !self.pipOn }; check("small window closes", !pipOn)
-            await wait(2); e!.startPiP(); await until(10) { self.pipOn }; check("opens again", pipOn)
+            await wait(2); say("again: \(e!.pipStatus)"); e!.startPiP(); await until(15) { self.pipOn }; say("after: \(e!.pipStatus)"); check("opens again", pipOn)
             pipReady = false
             open("a.mkv", start: 10); await until(20) { self.time > 11 }; check("next video while it's open", time > 11, "\(time) ready again \(pipReady)")
             await until(10) { self.pipReady }

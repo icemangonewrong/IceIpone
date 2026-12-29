@@ -42,9 +42,9 @@ jobs:
             for d in $dev $ipad; do
               [ "$v" = 4 ] && [ "$d" = "$dev" ] && continue
               xcrun simctl boot $d 2>/dev/null || true; xcrun simctl bootstatus $d >/dev/null || true; sleep 60
-              xcrun simctl install $d $app
+              xcrun simctl install $d $app; xcrun simctl spawn $d log stream --level info --predicate "process == \"EngineTest4\" AND (subsystem CONTAINS \"avkit\" OR subsystem CONTAINS \"pegasus\" OR eventMessage CONTAINS[c] \"picture in picture\")" > os.log 2>&1 & sleep 2
               echo "=== VLC $v on $d"
               perl -e 'alarm 400; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
-              grep "TEST" out.txt || true; tail -3 out.txt; find ~/Library/Logs/DiagnosticReports -name "EngineTest*" | while read c; do echo "CRASH $c"; python3 EngineTest/crash.py "$c"; done; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
+              grep "TEST" out.txt || true; tail -3 out.txt; grep -i "pictureinpicture\|picture in picture\|PGPict" os.log | cut -c1-260 | head -60 | sed "s,^,CRASH-LOG ,"; find ~/Library/Logs/DiagnosticReports -name "EngineTest*" | while read c; do echo "CRASH $c"; python3 EngineTest/crash.py "$c"; done; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
             done
           done

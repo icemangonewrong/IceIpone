@@ -1,3 +1,4 @@
+import AVKit
 import UIKit
 #if VLC4
 import VLCKit
@@ -216,6 +217,16 @@ final class VideoEngine: NSObject {
     func startPiP() {
         #if VLC4
         pip?.startPictureInPicture()
+        #endif
+    }
+
+    /// iOS's own view of the small window, for the log.
+    var pipStatus: String {
+        #if VLC4
+        guard let c = (pip as? NSObject)?.value(forKey: "avPipController") as? AVPictureInPictureController else { return "no controller" }
+        return "possible \(c.isPictureInPicturePossible), on \(c.isPictureInPictureActive), suspended \(c.isPictureInPictureSuspended), auto \(c.canStartPictureInPictureAutomaticallyFromInline)"
+        #else
+        return "not in this build"
         #endif
     }
 
