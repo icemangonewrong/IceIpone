@@ -38,6 +38,10 @@ final class AppState: ObservableObject {
     @Published var zoomMode: String {
         didSet { UserDefaults.standard.set(zoomMode, forKey: "zoomMode") }
     }
+    /// The video floats in iOS's small window when you leave Ice while it plays.
+    @Published var autoPiP: Bool {
+        didSet { UserDefaults.standard.set(autoPiP, forKey: "autoPiP") }
+    }
     @Published var tapToPause: Bool {
         didSet { UserDefaults.standard.set(tapToPause, forKey: Keys.tapToPause) }
     }
@@ -80,6 +84,7 @@ final class AppState: ObservableObject {
         let savedBuffer = defaults.object(forKey: Keys.bufferMinutes) as? Int ?? 2
         bufferMinutes = AppState.bufferChoices.contains(savedBuffer) ? savedBuffer : 2
         tapToPause = defaults.object(forKey: Keys.tapToPause) as? Bool ?? false
+        autoPiP = defaults.object(forKey: "autoPiP") as? Bool ?? true
         zoomMode = defaults.string(forKey: "zoomMode") ?? "steps"
         audioDelays = defaults.dictionary(forKey: Keys.audioDelays) as? [String: Int] ?? [:]
 

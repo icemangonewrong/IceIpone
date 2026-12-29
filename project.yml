@@ -4,18 +4,21 @@ options:
   deploymentTarget:
     iOS: "14.0"
 packages:
+  # VLC 4 (first beta): picture in picture; needs iOS 15.
+  VLCKit:
+    url: https://github.com/videolan/vlckit
+    exactVersion: 4.0.0-b1
+  # VLC 3: for the CarPlay build, which also has to run on iOS 14.
   VLCKitSPM:
     url: https://github.com/tylerjonesio/vlckit-spm
     exactVersion: 3.6.0
-targets:
-  Ice:
+targetTemplates:
+  App:
     type: application
     platform: iOS
     scheme: {}
     sources:
       - Sources
-    dependencies:
-      - package: VLCKitSPM
     info:
       path: Info.plist
       properties:
@@ -57,3 +60,53 @@ targets:
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
+        PRODUCT_NAME: Ice
+        PRODUCT_MODULE_NAME: Ice
+  Test:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - EngineTest
+      - Sources/Player/VideoEngine.swift
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_FILE: EngineTest/Info.plist
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: NO
+targets:
+  # Ice.ipa
+  Ice:
+    templates: [App]
+    deploymentTarget: "15.0"
+    dependencies:
+      - package: VLCKit
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: VLC4
+  # Ice-CarPlay.ipa
+  IceCar:
+    templates: [App]
+    deploymentTarget: "14.0"
+    dependencies:
+      - package: VLCKitSPM
+  # Not shipped: runs the player layer on a simulator with both versions of VLC (see EngineTest).
+  EngineTest4:
+    templates: [Test]
+    deploymentTarget: "15.0"
+    dependencies:
+      - package: VLCKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.iceman.enginetest4
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: VLC4
+  EngineTest3:
+    templates: [Test]
+    deploymentTarget: "14.0"
+    dependencies:
+      - package: VLCKitSPM
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.iceman.enginetest3

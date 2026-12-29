@@ -25,31 +25,40 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      # The VLC package is large (~780 MB); keep it between builds so it only downloads once.
+      # The VLC package is large (~1.6 GB, two versions); keep it between builds so it only downloads once.
       - name: Cache packages
         uses: actions/cache@v4
         with:
           path: build/SourcePackages
-          key: spm-vlckit-3.6.0-v2
+          key: spm-vlckit-3.6.0-4.0.0-b1
 
-      - name: Build app (no signing)
+      # Two apps from the same source: Ice (VLC 4, picture in picture) and IceCar (VLC 3, for the CarPlay ipa).
+      - name: Build apps (no signing)
         run: |
-          set +e
-          xcodebuild -project Ice.xcodeproj \
-            -scheme Ice \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            -clonedSourcePackagesDirPath build/SourcePackages \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build > build.log 2>&1
-          status=$?
-          set -e
-          grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" build.log || true
-          # The build's own result decides: a failed build never gets packaged, even if old files exist.
-          if [ "$status" -ne 0 ]; then echo "xcodebuild failed (exit $status)"; exit "$status"; fi
-          test -f build/Build/Products/Release-iphoneos/Ice.app/Ice && test -f build/Build/Products/Release-iphoneos/Ice.app/Info.plist
+          : > build.log
+          for t in Ice IceCar; do
+            set +e
+            xcodebuild -project Ice.xcodeproj \
+              -scheme $t \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath out-$t \
+              -clonedSourcePackagesDirPath build/SourcePackages \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              build > $t.log 2>&1
+            status=$?
+            set -e
+            cat $t.log >> build.log
+            grep -E "error:|warning: unre|BUILD (SUCCEEDED|FAILED)" $t.log | sort -u || true
+            # The build's own result decides: a failed build never gets packaged, even if old files exist.
+            if [ "$status" -ne 0 ]; then echo "xcodebuild $t failed (exit $status)"; exit "$status"; fi
+            app=out-$t/Build/Products/Release-iphoneos/Ice.app
+            test -f $app/Ice && test -f $app/Info.plist
+            /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" $app/Info.plist; ls $app/Frameworks || true; du -sh $app
+          done
+          # Each app has its own VLC, and the new one is really in Ice.
+          test -d out-Ice/Build/Products/Release-iphoneos/Ice.app/Frameworks/VLCKit.framework
 
       # Turn compiler errors into GitHub annotations so they're readable without the full log.
       - name: Show errors
@@ -70,12 +79,15 @@ jobs:
           done < errors.txt
 
       - name: Stamp build number
-        run: /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" build/Build/Products/Release-iphoneos/Ice.app/Info.plist
+        run: |
+          for t in Ice IceCar; do
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ github.run_number }}" out-$t/Build/Products/Release-iphoneos/Ice.app/Info.plist
+          done
 
       - name: Package Feather IPA (sign with your Arctic cert)
         run: |
           rm -rf Payload && mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/Ice.app Payload/
+          cp -R out-Ice/Build/Products/Release-iphoneos/Ice.app Payload/
           zip -qry Ice.ipa Payload
 
       - name: Package CarPlay IPA (for TrollStore / jailbreak)
@@ -83,7 +95,7 @@ jobs:
           cat > carplay.sh <<'SCRIPT'
           set -ex
           rm -rf Payload && mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/Ice.app Payload/
+          cp -R out-IceCar/Build/Products/Release-iphoneos/Ice.app Payload/
           # Ad-hoc sign with the CarPlay permission and a team ID (CarPlay ignores the app's screens without one).
           if [ -d Payload/Ice.app/Frameworks ]; then
             find Payload/Ice.app/Frameworks -maxdepth 1 \( -name "*.framework" -o -name "*.dylib" \) -exec codesign --force --sign - {} \;

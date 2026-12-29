@@ -3,7 +3,6 @@ import UIKit
 import AVFoundation
 import MediaPlayer
 import CoreLocation
-import VLCKitSPM
 
 /// One player shared by the phone UI and the CarPlay screen.
 ///
@@ -24,6 +23,10 @@ final class PlaybackManager: NSObject, ObservableObject {
     @Published private(set) var current: PlexItem?
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
+    /// Picture in picture can be started for this video / is showing now.
+    @Published private(set) var pipReady = false
+    @Published private(set) var pipActive = false
+    private var pipFromButton = false
     @Published private(set) var currentTime: Double = 0
     @Published private(set) var duration: Double = 0
     /// Seconds of video downloaded past the current position.
@@ -106,7 +109,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         return v
     }()
 
-    private var vlc: VLCMediaPlayer?
+    private var vlc: VideoEngine?
     // AirPlay: the video is handed to Apple's player, which sends it to the TV (the TV fetches it from Plex itself).
     private var av: AVPlayer?
     private var avView: AVPlayerHostView?
@@ -567,9 +570,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         watchdog?.invalidate()
         watchdog = nil
 
-        vlc?.delegate = nil
-        vlc?.stop()
-        vlc = nil
+        closeEngine()
         stopAV()
         endCast(stopScreen: !reportOnly)
         let oldProxy = proxy
@@ -680,6 +681,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     func minimize() {
+        if pipActive { showPlayerUI = false; return }
         if wantsPlay { togglePlayPause() }
         showPlayerUI = false
     }
@@ -687,6 +689,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Back to the full-screen player from the mini player.
     func expand() {
         guard isActive else { return }
+        if pipActive { vlc?.stopPiP() }
         showPlayerUI = true
     }
 
@@ -783,7 +786,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             return
         }
         guard let vlc else { return }
-        vlc.time = VLCTime(int: Int32(clamped * 1000))
+        vlc.seek(to: clamped)
         currentTime = clamped
         lastProgress = Date()
         reportNow()
@@ -791,48 +794,46 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     // MARK: - Audio & subtitle tracks
 
-    var audioTracks: [Track] { tracks(indexes: vlc?.audioTrackIndexes, names: vlc?.audioTrackNames) }
-    var subtitleTracks: [Track] { tracks(indexes: vlc?.videoSubTitlesIndexes, names: vlc?.videoSubTitlesNames) }
-    var currentAudioTrack: Int32 { vlc?.currentAudioTrackIndex ?? -1 }
-    var currentSubtitleTrack: Int32 { vlc?.currentVideoSubTitleIndex ?? -1 }
+    var audioTracks: [Track] { (vlc?.audioTracks ?? []).map { Track(id: $0.0, name: $0.1) } }
+    var subtitleTracks: [Track] { (vlc?.subtitleTracks ?? []).map { Track(id: $0.0, name: $0.1) } }
+    var currentAudioTrack: Int32 { vlc?.audioTrack ?? -1 }
+    var currentSubtitleTrack: Int32 { vlc?.subtitleTrack ?? -1 }
 
     func selectAudioTrack(_ id: Int32) {
         pickedAudio = true
-        vlc?.currentAudioTrackIndex = id
+        vlc?.audioTrack = id
         objectWillChange.send()
     }
 
     func selectSubtitleTrack(_ id: Int32) {
         pickedSubtitle = id
-        vlc?.currentVideoSubTitleIndex = id
+        vlc?.subtitleTrack = id
         objectWillChange.send()
-    }
-
-    private func tracks(indexes: [Any]?, names: [Any]?) -> [Track] {
-        guard let indexes, let names else { return [] }
-        return zip(indexes, names).compactMap { idx, name in
-            guard let n = idx as? NSNumber else { return nil }
-            return Track(id: n.int32Value, name: (name as? String) ?? "Track \(n.intValue)")
-        }
     }
 
     // MARK: - VLC
 
     private func startVLC(at seconds: Double) {
         guard let url = mediaURL else { return }
-        let player = VLCMediaPlayer()
-        player.delegate = self
-        player.drawable = videoView
-
-        let media = VLCMedia(url: url)
-        // The cache server is local, so VLC itself only needs a short buffer; starts fast.
-        media.addOption(isLive ? ":network-caching=3000" : ":network-caching=1200")
-        // Don't let VLC switch on a subtitle the file marks as default (we choose; see applySubtitleChoice).
-        media.addOption(":sub-language=none")
-        // English audio first, whatever the file marks as default (VLC falls back to the default if none).
-        media.addOption(":audio-language=en,eng,English")
-        if seconds > 1 && !isLive { media.addOption(":start-time=\(Int(seconds))") }
-        player.media = media
+        var options = [
+            // The cache server is local, so VLC itself only needs a short buffer; starts fast.
+            isLive ? ":network-caching=3000" : ":network-caching=1200",
+            // Don't let VLC switch on a subtitle the file marks as default (we choose; see applySubtitleChoice).
+            ":sub-language=none",
+            // English audio first, whatever the file marks as default (VLC falls back to the default if none).
+            ":audio-language=en,eng,English",
+        ]
+        if seconds > 1 && !isLive { options.append(":start-time=\(Int(seconds))") }
+        let player = VideoEngine(url: url, options: options, view: videoView, autoPiP: state.autoPiP)
+        player.onState = { [weak self, weak player] _ in
+            MainActor.assumeIsolated { if let self, let player, self.vlc === player { self.vlcStateChanged() } }
+        }
+        player.onTime = { [weak self, weak player] t in
+            MainActor.assumeIsolated { if let self, let player, self.vlc === player { self.vlcTimeChanged(t) } }
+        }
+        player.onPiPReady = { [weak self] in MainActor.assumeIsolated { self?.pipReady = true } }
+        player.onPiPChange = { [weak self] on in MainActor.assumeIsolated { self?.pipChanged(on) } }
+        player.remote = self
         vlc = player
 
         lastProgress = Date()
@@ -873,9 +874,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                 if let p = self.proxy, let url = await p.ensureListening(force: self.bufferedAhead > 5) { self.mediaURL = url }
                 guard self.isActive, self.restartPending else { return }
                 self.restartPending = false
-                self.vlc?.delegate = nil
-                self.vlc?.stop()
-                self.vlc = nil
+                self.closeEngine()
                 IceLog.info("Reopening at \(self.ts(at))")
                 self.startVLC(at: at)
             }
@@ -895,7 +894,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.applySubtitleChoice() }
             addPendingSubtitles()
             if !wantsPlay || heldForMotion { p.pause() }
-            if duration <= 0, !isLive, let len = p.media?.length.intValue, len > 0 { duration = Double(len) / 1000 }
+            if duration <= 0, !isLive, p.length > 0 { duration = p.length }
         case .ended where isLive:
             restartVLC(why: "the channel's stream ended")
         case .ended:
@@ -904,7 +903,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             } else {
                 restartVLC(why: "video ended early (data hiccup)")
             }
-        case .error:
+        case .failed:
             restartVLC(why: "player error")
         default:
             break
@@ -913,13 +912,50 @@ final class PlaybackManager: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
-    fileprivate func vlcTimeChanged() {
-        guard let p = vlc, let ms = p.time.value?.doubleValue else { return }
-        let t = ms / 1000
-        if t > 0 {
-            if abs(t - lastTimeValue) > 0.01 { lastProgress = Date() }
-            lastTimeValue = t
-            currentTime = t
+    private func vlcTimeChanged(_ t: Double) {
+        if abs(t - lastTimeValue) > 0.01 { lastProgress = Date() }
+        lastTimeValue = t
+        currentTime = t
+    }
+
+    private func closeEngine() {
+        guard vlc != nil else { return }
+        vlc?.close()
+        vlc = nil
+        pipReady = false
+        pipActive = false
+    }
+
+    // MARK: - Picture in picture
+
+    /// The button in the player: float the video and leave the full-screen player, so Ice can be used under it.
+    func startPiP() {
+        guard pipReady, let vlc else { return }
+        IceLog.info("PiP: button pressed at \(ts(currentTime))")
+        pipFromButton = true
+        vlc.startPiP()
+    }
+
+    private func pipChanged(_ on: Bool) {
+        guard pipActive != on else { return }
+        pipActive = on
+        IceLog.info("PiP: \(on ? "on" : "off") at \(ts(currentTime))")
+        vlc?.refreshPiP()
+        if on {
+            if pipFromButton { showPlayerUI = false }
+            pipFromButton = false
+            return
+        }
+        // Closed with its X, or the button that goes back to the app? iOS doesn't say: Ice is either in front now or not.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isActive, !self.pipActive else { return }
+                if UIApplication.shared.applicationState == .background {
+                    if self.wantsPlay { self.togglePlayPause() }
+                } else {
+                    self.showPlayerUI = true
+                }
+            }
         }
     }
 
@@ -1190,7 +1226,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         for url in subs {
             let chosen = pickedSubtitle == nil && url == plexExternalSubtitle
             if chosen { pickedSubtitle = Self.subtitleLoading }
-            _ = vlc.addPlaybackSlave(subtitleFiles[url] ?? url, type: .subtitle, enforce: chosen)
+            vlc.addSubtitle(subtitleFiles[url] ?? url, select: chosen)
             if chosen { rememberSubtitleWhenLoaded() }
         }
         objectWillChange.send()
@@ -1200,12 +1236,13 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// on another language and has one.
     private func preferEnglishAudio() {
         guard !pickedAudio, Date() < audioCheckUntil, let p = vlc else { return }
-        let ids = ((p.audioTrackIndexes as? [NSNumber]) ?? []).map { $0.int32Value }
-        let names = ((p.audioTrackNames as? [String]) ?? []).map { $0.lowercased() }
-        guard ids.count == names.count, let cur = ids.firstIndex(of: p.currentAudioTrackIndex) else { return }
+        let tracks = p.audioTracks
+        let ids = tracks.map { $0.0 }
+        let names = tracks.map { $0.1.lowercased() }
+        guard let cur = ids.firstIndex(of: p.audioTrack) else { return }
         if names[cur].contains("english") { return }
         if let i = names.indices.first(where: { ids[$0] >= 0 && names[$0].contains("english") && !names[$0].contains("commentary") }) {
-            p.currentAudioTrackIndex = ids[i]
+            p.audioTrack = ids[i]
             objectWillChange.send()
         }
     }
@@ -1219,7 +1256,7 @@ final class PlaybackManager: NSObject, ObservableObject {
             for _ in 0..<10 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, self.pickedSubtitle == Self.subtitleLoading else { return }
-                if let id = self.vlc?.currentVideoSubTitleIndex, id >= 0 { self.pickedSubtitle = id; return }
+                if let id = self.vlc?.subtitleTrack, id >= 0 { self.pickedSubtitle = id; return }
             }
             if let self, self.pickedSubtitle == Self.subtitleLoading { self.pickedSubtitle = nil }
         }
@@ -1229,7 +1266,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     /// Checked every second while playing, because VLC can switch a default-marked track on a moment after it starts.
     private func applySubtitleChoice() {
         guard let p = vlc else { return }
-        let ids = ((p.videoSubTitlesIndexes as? [NSNumber]) ?? []).map { $0.int32Value }.filter { $0 >= 0 }
+        let ids = p.subtitleTracks.map { $0.0 }.filter { $0 >= 0 }
         var want: Int32 = -1
         if let picked = pickedSubtitle {
             if picked == Self.subtitleLoading { return }
@@ -1239,8 +1276,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         } else if let ext = plexExternalSubtitle, pendingSubtitles.contains(ext) {
             return   // it gets switched on when it's added
         }
-        if p.currentVideoSubTitleIndex != want {
-            p.currentVideoSubTitleIndex = want
+        if p.subtitleTrack != want {
+            p.subtitleTrack = want
             objectWillChange.send()
         }
     }
@@ -1309,7 +1346,7 @@ final class PlaybackManager: NSObject, ObservableObject {
 
     func setSubtitleDelay(_ ms: Int) {
         subtitleDelayMs = ms
-        vlc?.currentVideoSubTitleDelay = ms * 1000   // VLC uses microseconds
+        vlc?.setSubtitleDelay(ms: ms)
     }
 
     var audioDelayMs: Int { state.audioDelays[audioOutputName] ?? 0 }
@@ -1318,13 +1355,13 @@ final class PlaybackManager: NSObject, ObservableObject {
         var d = state.audioDelays
         d[audioOutputName] = ms == 0 ? nil : ms
         state.audioDelays = d
-        vlc?.currentAudioPlaybackDelay = ms * 1000
+        vlc?.setAudioDelay(ms: ms)
         objectWillChange.send()
     }
 
-    private func applyDelays(to p: VLCMediaPlayer) {
-        p.currentAudioPlaybackDelay = audioDelayMs * 1000
-        p.currentVideoSubTitleDelay = subtitleDelayMs * 1000
+    private func applyDelays(to p: VideoEngine) {
+        p.setAudioDelay(ms: audioDelayMs)
+        p.setSubtitleDelay(ms: subtitleDelayMs)
     }
 
     private func audioRouteChanged() {
@@ -1332,7 +1369,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         let name = Self.currentOutputName()
         guard name != audioOutputName else { return }
         audioOutputName = name
-        vlc?.currentAudioPlaybackDelay = audioDelayMs * 1000
+        vlc?.setAudioDelay(ms: audioDelayMs)
         if isActive {
             let ms = audioDelayMs
             showToast("Audio: \(name)" + (ms != 0 ? "  ·  delay \(ms > 0 ? "+" : "")\(ms) ms" : ""))
@@ -1352,9 +1389,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         let onAirPlay = Self.airPlayRouteName() != nil
         if onAirPlay && av == nil {
             let at = currentTime
-            vlc?.delegate = nil
-            vlc?.stop()
-            vlc = nil
+            closeEngine()
             startAV(at: at)
         } else if !onAirPlay && av != nil {
             let at = currentTime
@@ -1475,9 +1510,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         castDevice = dev
         guard isActive, current != nil else { castingTo = dev.name; return }
         let at = currentTime
-        vlc?.delegate = nil
-        vlc?.stop()
-        vlc = nil
+        closeEngine()
         stopAV()
         castingTo = dev.name
         wantsPlay = true
@@ -1874,7 +1907,7 @@ final class PlaybackManager: NSObject, ObservableObject {
                     return
                 }
                 pickedSubtitle = Self.subtitleLoading
-                _ = vlc?.addPlaybackSlave(file, type: .subtitle, enforce: true)
+                vlc?.addSubtitle(file, select: true)
                 rememberSubtitleWhenLoaded()
                 objectWillChange.send()
                 showToast("Subtitles: \(sub.name)")
@@ -2032,6 +2065,7 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 
     private func updateNowPlaying() {
+        vlc?.refreshPiP()
         guard let item = current else { return }
         if isLive {
             var info: [String: Any] = [
@@ -2084,13 +2118,16 @@ final class PlaybackManager: NSObject, ObservableObject {
     }
 }
 
-extension PlaybackManager: VLCMediaPlayerDelegate {
-    nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
-        Task { @MainActor in self.vlcStateChanged() }
+/// The small window's buttons (called on the main thread).
+extension PlaybackManager: VideoEngineRemote {
+    nonisolated var pipPlaying: Bool { MainActor.assumeIsolated { wantsPlay } }
+    nonisolated var pipTime: Double { MainActor.assumeIsolated { currentTime } }
+    nonisolated var pipLength: Double { MainActor.assumeIsolated { isLive ? 0 : duration } }
+    nonisolated func pipSetPlaying(_ on: Bool) {
+        MainActor.assumeIsolated { if wantsPlay != on { togglePlayPause() } }
     }
-
-    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
-        Task { @MainActor in self.vlcTimeChanged() }
+    nonisolated func pipSkip(_ seconds: Double) {
+        MainActor.assumeIsolated { if !isLive { skip(seconds) } }
     }
 }
 

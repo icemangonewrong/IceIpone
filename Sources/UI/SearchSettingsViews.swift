@@ -235,6 +235,12 @@ struct SettingsView: View {
                 Toggle("Pause when the screen is tapped", isOn: $app.tapToPause)
             }
 
+            if VideoEngine.hasPiP {
+                Section(header: Text("Picture in picture"), footer: Text("The video keeps playing in a small window when you leave Ice. The button in the player does the same any time. A change counts from the next video.")) {
+                    Toggle("Start when I leave Ice", isOn: $app.autoPiP)
+                }
+            }
+
             Section(header: Text("Zoom"), footer: Text("Double tap the video to zoom in steps (a 4th double tap goes back to normal). Pinch to zoom further and drag to move it.")) {
                 EmptyView()
             }

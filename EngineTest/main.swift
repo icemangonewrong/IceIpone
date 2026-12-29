@@ -1,0 +1,123 @@
+import UIKit
+import AVFoundation
+import AVKit
+
+/// Drives VideoEngine the way Ice does and prints what happened. Server: EngineTest/server.py.
+final class Remote: VideoEngineRemote {
+    var playing = true, time = 0.0
+    var pipPlaying: Bool { playing }
+    var pipTime: Double { time }
+    var pipLength: Double { 60 }
+    func pipSetPlaying(_ on: Bool) { playing = on }
+    func pipSkip(_ seconds: Double) {}
+}
+
+final class App: UIResponder, UIApplicationDelegate {
+    var window: UIWindow?
+    let video = UIView()
+    let remote = Remote()
+    var e: VideoEngine?
+    var states: [String] = []
+    var time = -1.0
+    var pipReady = false, pipOn = false
+    var fails = 0
+
+    func application(_ a: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        try? AVAudioSession.sharedInstance().setCategory(.playback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let w = UIWindow(frame: UIScreen.main.bounds)
+        let vc = UIViewController()
+        vc.view.backgroundColor = .darkGray
+        video.frame = CGRect(x: 0, y: 100, width: w.bounds.width, height: w.bounds.width * 9 / 16)
+        vc.view.addSubview(video)
+        w.rootViewController = vc
+        w.makeKeyAndVisible()
+        window = w
+        Task { @MainActor in await self.run() }
+        return true
+    }
+
+    func say(_ s: String) { print("TEST " + s); fflush(stdout) }
+    func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+        if !ok { fails += 1 }
+        say((ok ? "ok    " : "FAIL  ") + name + "  " + detail)
+    }
+    func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+
+    @MainActor func open(_ path: String, start: Int = 0) {
+        e?.close()
+        states = []; time = -1
+        var o = [":network-caching=1200", ":sub-language=none", ":audio-language=en,eng,English"]
+        if start > 0 { o.append(":start-time=\(start)") }
+        let n = VideoEngine(url: URL(string: "http://127.0.0.1:8099/" + path)!, options: o, view: video, autoPiP: true)
+        n.onState = { [weak self] s in self?.states.append("\(s)") }
+        n.onTime = { [weak self] t in self?.time = t; self?.remote.time = t }
+        n.onPiPReady = { [weak self] in self?.pipReady = true }
+        n.onPiPChange = { [weak self] on in self?.pipOn = on }
+        n.remote = remote
+        e = n
+        n.play()
+    }
+
+    @MainActor func run() async {
+        say("engine with PiP: \(VideoEngine.hasPiP), device PiP support: \(AVPictureInPictureController.isPictureInPictureSupported())")
+        open("a.mkv")
+        await wait(6)
+        check("starts", states.contains("playing") && time > 2 && time < 7, "time \(time) states \(states)")
+        check("video size", e!.videoSize.width == 1280, "\(e!.videoSize)")
+        check("length", abs(e!.length - 60) < 1.5, "\(e!.length)")
+        say("audio \(e!.audioTracks) now \(e!.audioTrack)")
+        say("subs  \(e!.subtitleTracks) now \(e!.subtitleTrack)")
+        let eng = e!.audioTracks.first { $0.1.lowercased().contains("english") }
+        check("English sound picked by itself", eng != nil && e!.audioTrack == eng!.0)
+        check("subtitles off", e!.subtitleTrack == -1)
+        if let other = e!.audioTracks.first(where: { $0.0 >= 0 && $0.0 != eng?.0 }) {
+            e!.audioTrack = other.0; await wait(1)
+            check("switch sound", e!.audioTrack == other.0, "\(e!.audioTrack)")
+        }
+        if let s = e!.subtitleTracks.first(where: { $0.0 >= 0 }) {
+            e!.subtitleTrack = s.0; await wait(1)
+            check("subtitle on", e!.subtitleTrack == s.0, "\(e!.subtitleTrack)")
+            e!.subtitleTrack = -1; await wait(1)
+            check("subtitle off again", e!.subtitleTrack == -1, "\(e!.subtitleTrack)")
+        }
+        e!.addSubtitle(URL(string: "http://127.0.0.1:8099/x.srt")!, select: true); await wait(2)
+        check("added subtitle file is on", e!.subtitleTracks.count >= 3 && e!.subtitleTrack >= 0, "\(e!.subtitleTracks) now \(e!.subtitleTrack)")
+        e!.setAudioDelay(ms: -200); e!.setSubtitleDelay(ms: 300)
+
+        e!.pause(); await wait(1); var t = time; await wait(2)
+        check("pause holds", abs(time - t) < 0.3, "\(t) → \(time)")
+        e!.play(); await wait(2)
+        check("play carries on", time > t + 0.8 && time < t + 4, "\(t) → \(time)")
+        e!.seek(to: 40); await wait(2)
+        check("jump forward", time > 39 && time < 44, "\(time)")
+        e!.seek(to: 10); await wait(2)
+        check("jump back", time > 9 && time < 14, "\(time)")
+        if VideoEngine.hasPiP { say("pip ready: \(pipReady)") }
+        if pipReady { e!.startPiP(); await wait(3); say("pip on: \(pipOn)"); e!.stopPiP(); await wait(2); say("pip off again: \(!pipOn)") }
+
+        e!.seek(to: 55); await wait(9)
+        check("end reported once", states.filter { $0 == "ended" }.count == 1, "\(states) time \(time)")
+
+        open("a.mkv", start: 30); await wait(5)
+        check("resume spot", time > 29 && time < 37, "\(time)")
+
+        open("stall.mkv"); await wait(12); t = time; await wait(4)
+        check("a stall shows as a stall", abs(time - t) < 0.5, "\(t) → \(time)")
+        _ = try? await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8099/go")!)
+        await wait(5)
+        check("carries on after the stall", time > t + 1.5, "\(t) → \(time) \(states)")
+
+        open("nothing.mkv"); await wait(5)
+        check("bad address reports failure", states.contains("failed") || states.contains("ended"), "\(states)")
+
+        for i in 0..<12 { open("a.mkv", start: i * 3); await wait(0.6) }
+        await wait(3)
+        check("12 quick switches", states.contains("playing") && time > 32, "\(time)")
+        e!.close(); e = nil; await wait(1)
+        check("closed", true)
+        say("DONE fails \(fails)")
+        exit(0)
+    }
+}
+UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(App.self))

@@ -164,6 +164,15 @@ private struct PlayerView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .transition(.opacity)
                     HStack(spacing: 12) {
+                        if playback.pipReady && playback.castDevice == nil {
+                            Button { playback.startPiP() } label: {
+                                Image(systemName: "pip.enter")
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .frame(width: 44, height: 44)
+                                    .bg(.black.opacity(0.45), Circle())
+                            }
+                            .foregroundColor(.white)
+                        }
                         CastButton(onClose: scheduleHide, onOpen: { hideTask?.cancel() })
                         AirPlayButton()
                             .frame(width: 44, height: 44)

@@ -1,0 +1,43 @@
+name: Player test (simulator)
+on:
+  workflow_dispatch:
+  push:
+    branches: [pip]
+jobs:
+  t:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen ffmpeg >/dev/null 2>&1; xcodegen generate
+      - uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-vlckit-3.6.0-4.0.0-b1
+      - name: Test video
+        run: |
+          mkdir media
+          printf '1\n00:00:01,000 --> 00:00:50,000\nHello\n' > media/x.srt
+          ffmpeg -v error -f lavfi -i testsrc2=s=1280x720:r=30:d=60 -f lavfi -i sine=440:d=60 -f lavfi -i sine=880:d=60 -i media/x.srt \
+            -map 0 -map 1 -map 2 -map 3 -c:v libx264 -preset veryfast -b:v 4M -pix_fmt yuv420p -c:a aac -c:s srt \
+            -metadata:s:a:0 language=ger -disposition:a:0 default -metadata:s:a:1 language=eng -disposition:a:1 0 \
+            -metadata:s:s:0 language=eng -disposition:s:0 default media/a.mkv
+          ls -l media
+          nohup python3 EngineTest/server.py media > srv.log 2>&1 &
+      - name: Run
+        run: |
+          dev=$(xcrun simctl list devices available | grep -E "iPhone|iPad Pro" | grep -oE "[0-9A-F-]{36}" | head -1)
+          ipad=$(xcrun simctl list devices available | grep -E "iPad" | grep -oE "[0-9A-F-]{36}" | head -1)
+          for v in 3 4; do
+            xcodebuild -project Ice.xcodeproj -scheme EngineTest$v -sdk iphonesimulator -configuration Release -derivedDataPath b$v \
+              -clonedSourcePackagesDirPath build/SourcePackages -destination "generic/platform=iOS Simulator" ARCHS=arm64 build > b$v.log 2>&1 || { grep -E "error:|fatal" b$v.log | sort -u | head -30; continue; }
+            app=$(ls -d b$v/Build/Products/Release-iphonesimulator/*.app)
+            for d in $dev $ipad; do
+              [ "$v" = 3 ] && [ "$d" = "$ipad" ] && continue
+              xcrun simctl boot $d 2>/dev/null; xcrun simctl bootstatus $d >/dev/null
+              xcrun simctl install $d $app
+              echo "=== VLC $v on $d"
+              perl -e 'alarm 200; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
+              grep "TEST" out.txt; grep -c . out.txt; grep -v TEST out.txt | tail -15 | cut -c1-200
+            done
+          done
