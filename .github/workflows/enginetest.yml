@@ -5,7 +5,11 @@ on:
     branches: [pip]
 jobs:
   t:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
