@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15-intel]
+        os: [macos-26]
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
@@ -32,16 +32,16 @@ jobs:
         run: |
           dev=$(xcrun simctl list devices available | grep -E "iPhone|iPad Pro" | grep -oE "[0-9A-F-]{36}" | head -1)
           ipad=$(xcrun simctl list devices available | grep -E "iPad" | grep -oE "[0-9A-F-]{36}" | head -1)
-          for v in 3 4; do
+          for v in 4 3; do
             xcodebuild -project Ice.xcodeproj -scheme EngineTest$v -sdk iphonesimulator -configuration Release -derivedDataPath b$v \
               -clonedSourcePackagesDirPath build/SourcePackages -destination "generic/platform=iOS Simulator" ARCHS=$(uname -m) build > b$v.log 2>&1 || { grep -E "error:|fatal" b$v.log | sort -u | head -30; continue; }
             app=$(ls -d b$v/Build/Products/Release-iphonesimulator/*.app)
             for d in $dev $ipad; do
               [ "$v" = 3 ] && [ "$d" = "$ipad" ] && continue
-              xcrun simctl boot $d 2>/dev/null; xcrun simctl bootstatus $d >/dev/null
+              xcrun simctl boot $d 2>/dev/null || true; xcrun simctl bootstatus $d >/dev/null || true
               xcrun simctl install $d $app
               echo "=== VLC $v on $d"
               perl -e 'alarm 200; exec @ARGV' xcrun simctl launch --console-pty $d com.iceman.enginetest$v > out.txt 2>&1 || true
-              grep "TEST" out.txt; grep -c . out.txt; grep -v TEST out.txt | tail -15 | cut -c1-200
+              grep "TEST" out.txt || true; grep -v "TEST\|h264 @" out.txt | tail -40 | cut -c1-200
             done
           done

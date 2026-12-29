@@ -204,6 +204,16 @@ final class VideoEngine: NSObject {
         #endif
     }
 
+    /// VLC 3 often never says "playing" when a video starts (it was still "buffering" by the time it was asked), so
+    /// the first time the picture moves counts as that too.
+    private var firstTime: Double?
+    private func moved(to t: Double) {
+        if state == .idle {
+            if let f = firstTime { if t > f { report(.playing) } } else { firstTime = t }
+        }
+        onTime?(t)
+    }
+
     private func report(_ s: State) {
         guard !closed else { return }
         state = s
@@ -219,7 +229,7 @@ final class VideoEngine: NSObject {
             if abs(t - target) > 3, Date() < seekUntil { return }
             seekTarget = nil
         }
-        onTime?(t)
+        moved(to: t)
         updateScreen()
     }
 
@@ -337,7 +347,7 @@ extension VideoEngine: VLCMediaPlayerDelegate {
     func mediaPlayerTimeChanged(_ aNotification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed, let ms = self.player.time.value?.doubleValue, ms > 0 else { return }
-            self.onTime?(ms / 1000)
+            self.moved(to: ms / 1000)
         }
     }
 }
