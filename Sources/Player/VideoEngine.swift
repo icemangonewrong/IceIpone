@@ -255,7 +255,8 @@ final class VideoEngine: NSObject {
         // VLC 4's clock follows the sound output, which runs on while nothing comes in. Only believe it while
         // pictures or sound are really being played.
         if let st = player.media?.statistics {
-            let n = Int(st.displayedPictures) + Int(st.playedAudioBuffers)
+            // (VLCKit can hand back unset memory before there are numbers: never trap on them.)
+            let n = Int(truncatingIfNeeded: st.displayedPictures) &+ Int(truncatingIfNeeded: st.playedAudioBuffers)
             if n != played { played = n; playedAt = Date() }
             if state == .playing, Date().timeIntervalSince(playedAt) > 1.5 { return }
         }
