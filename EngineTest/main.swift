@@ -33,7 +33,7 @@ final class App: UIResponder, UIApplicationDelegate {
         w.rootViewController = vc
         w.makeKeyAndVisible()
         window = w
-        Task { @MainActor in await self.run() }
+        Task { @MainActor in if CommandLine.arguments.contains("home") { await self.home() } else { await self.run() } }
         return true
     }
 
@@ -60,6 +60,35 @@ final class App: UIResponder, UIApplicationDelegate {
         n.remote = remote
         e = n
         n.play()
+    }
+
+    /// Leaving the app: does the small window open by itself? The script goes to another app at each GOHOME and
+    /// back at each GOBACK.
+    @MainActor func home() async {
+        say("PiP support \(AVPictureInPictureController.isPictureInPictureSupported())")
+        func leave(_ name: String) async {
+            say("\(name): \(e!.pipStatus), time \(time)")
+            say("GOHOME"); await until(25) { UIApplication.shared.applicationState == .background }
+            await until(8) { self.pipOn }
+            check("opens by itself: \(name)", pipOn, "state \(UIApplication.shared.applicationState.rawValue) \(e!.pipStatus)")
+            say("GOBACK"); await until(25) { UIApplication.shared.applicationState == .active }
+            await wait(3); e!.stopPiP(); await until(10) { !self.pipOn }; await wait(2)
+        }
+        open("a.mkv"); await until(40) { self.time > 4 && self.pipReady }
+        await leave("as it is")
+        e!.refreshPiP(); await wait(1)
+        await leave("after a refresh")
+        video.frame = window!.bounds
+        await wait(1); e!.seek(to: 5); await wait(2)
+        await leave("full screen")
+        // Like Ice: the small window isn't told anything until later; a new video, no refresh at all.
+        video.frame = CGRect(x: 0, y: 100, width: window!.bounds.width, height: window!.bounds.width * 9 / 16)
+        remote.playing = false; pipReady = false
+        open("a.mkv"); remote.playing = true; await until(40) { self.time > 4 && self.pipReady }
+        await leave("was told 'paused' when it was set up")
+        e!.refreshPiP(); await wait(1)
+        await leave("the same, after a refresh")
+        say("DONE fails \(fails)"); exit(0)
     }
 
     @MainActor func run() async {
