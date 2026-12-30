@@ -726,7 +726,7 @@ private struct TracksMenu: View {
                     }
                 }
             }
-            if playback.castDevice != nil {
+            if playback.castDevice != nil && !playback.isLive {
                 Section(header: Text("Subtitles on the car screen")) {
                     Button {
                         playback.setCastSubtitles(false)
@@ -967,7 +967,7 @@ struct CastSheet: View {
                 }
                 Section(header: Text("Screens"),
                         footer: Text("On CarTV, open Discover → Cast from an app so it shows “Waiting for an app to cast…”, then search again. "
-                                     + "CarTV fetches the video from Plex itself, so you can leave Ice while it plays.")) {
+                                     + "You can leave Ice while it plays. Live TV channels work too.")) {
                     if searching {
                         HStack(spacing: 10) {
                             ProgressView()

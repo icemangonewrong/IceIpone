@@ -231,7 +231,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         isPlaying = false
         restartPending = false          // a reopen on its way would only freeze during the call
         lastProgress = Date()
-        if let dev = castDevice, !isLive {
+        if let dev = castDevice {
             Task { do { try await DLNA.pause(dev) } catch { IceLog.info("CAST: pause for the call refused: \(error.localizedDescription)") } }
         } else if let av {
             av.pause()
@@ -474,11 +474,6 @@ final class PlaybackManager: NSObject, ObservableObject {
         }
         await stop(reportOnly: true)
         guard gen == playGen else { return }
-        if let dev = castDevice {
-            // The cast screen gets Plex videos only: stop what it was showing; the channel plays here.
-            Task { try? await DLNA.stop(dev) }
-            showToast("Live TV plays on the phone")
-        }
         current = item
         isLive = true
         liveChannel = ch
@@ -511,7 +506,15 @@ final class PlaybackManager: NSObject, ObservableObject {
         LiveTV.shared.watched(ch.id)
         LiveTV.shared.wantGuide([ch.id])
         refreshLiveLine(force: true)
-        startVLC(at: 0)
+        if castDevice != nil {
+            wantsPlay = true
+            castRestarts = 0
+            castStartRetries = 0
+            castRecoveries = 0
+            startCast(at: 0)
+        } else {
+            startVLC(at: 0)
+        }
         startTimers()
         updateNowPlaying()
     }
@@ -706,7 +709,22 @@ final class PlaybackManager: NSObject, ObservableObject {
             interrupted = false
             resumeAfterInterruption = false
         }
-        if let dev = castDevice, isActive, !isLive {
+        if let dev = castDevice, isActive, isLive {
+            wantsPlay.toggle()
+            isPlaying = wantsPlay
+            lastProgress = Date()
+            IceLog.info("CAST: you pressed \(wantsPlay ? "play" : "pause") (Live TV)")
+            if wantsPlay {
+                // A paused channel can't pick up where it was (the provider lets go of it): open it again, at live.
+                castStartRetries = 0
+                startCast(at: 0)
+            } else {
+                Task { do { try await DLNA.pause(dev) } catch { IceLog.info("CAST: pause refused: \(error.localizedDescription)") } }
+            }
+            updateNowPlaying()
+            return
+        }
+        if let dev = castDevice, isActive {
             wantsPlay.toggle()
             isPlaying = wantsPlay
             let play = wantsPlay
@@ -992,7 +1010,12 @@ final class PlaybackManager: NSObject, ObservableObject {
             restartVLC(now: true, why: "phone storage full")
             return
         }
-        if castDevice != nil && !isLive {
+        if castDevice != nil && isLive {
+            bufferedAhead = 0           // the screen plays it by itself; castTick looks after it
+            refreshLiveLine()
+            return
+        }
+        if castDevice != nil {
             if castFromCache, let snap = proxy?.snapshot() {
                 bufferedAhead = Double(snap.bufferedBytes) / snap.bytesPerSecond
                 offline = snap.offline
@@ -1517,6 +1540,7 @@ final class PlaybackManager: NSObject, ObservableObject {
         castDevice = dev
         guard isActive, current != nil else { castingTo = dev.name; return }
         let at = currentTime
+        restartPending = false      // a reopen on the phone may be on its way
         closeEngine()
         stopAV()
         castingTo = dev.name
@@ -1537,6 +1561,19 @@ final class PlaybackManager: NSObject, ObservableObject {
         castDevice = nil
         castingTo = nil
         guard isActive, let item = current else { return }
+        if isLive {
+            guard let ch = liveChannel else { return }
+            errorMessage = nil
+            isBuffering = true
+            let list = liveList, gen = playGen
+            Task {
+                // Many providers allow one connection: give the screen a moment to let go of the channel.
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard gen == playGen, isActive, liveChannel == ch, castDevice == nil else { return }
+                await playLive(ch, list: list)
+            }
+            return
+        }
         let at = currentTime
         let c = client
         Task {
@@ -1560,6 +1597,8 @@ final class PlaybackManager: NSObject, ObservableObject {
         castLastAt = -1
         castLastMove = Date()
         castStarved = false
+        castLiveMoves = 0
+        castLoadingSince = nil
         isBuffering = true
         hasPlayedSinceStart = false
         let title = item.type == "episode"
@@ -1570,6 +1609,32 @@ final class PlaybackManager: NSObject, ObservableObject {
         Task { @MainActor in
             var url: URL?
             var mime: String
+            if isLive {
+                // The screen opens the channel at the provider itself. Every second try uses the other stream format.
+                castBase = 0
+                castFromCache = false
+                url = liveChannel.flatMap { LiveTV.shared.streamURL($0, hls: castStartRetries % 2 == 1) }
+                let hls = url?.pathExtension.lowercased() == "m3u8"
+                mime = hls ? "application/vnd.apple.mpegurl" : "video/mp2t"
+                guard let url else { castFailed("Couldn't open this channel."); return }
+                IceLog.info("CAST to \(dev.name): Live TV \(liveChannel?.name ?? "") (\(hls ? "HLS" : "plain stream")) straight from the provider")
+                keepAlive.start()
+                do {
+                    // Many providers allow one connection: let go of the old one (phone or screen) before the new one.
+                    try? await DLNA.stop(dev)
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard gen == castGeneration, castDevice == dev else { return }
+                    castStartedAt = Date()
+                    try await DLNA.load(dev, url: url, title: title, mime: mime, duration: 0)
+                    guard gen == castGeneration else { return }
+                    try await DLNA.play(dev)
+                } catch {
+                    guard gen == castGeneration else { return }
+                    IceLog.info("CAST: \(dev.name) refused the channel: \(error.localizedDescription)")
+                    // castTick hands it over again in the other format.
+                }
+                return
+            }
             if compatible {
                 await c.preferEnglishAudio(item)
                 if castSession.isEmpty { castSession = UUID().uuidString }
@@ -1649,7 +1714,8 @@ final class PlaybackManager: NSObject, ObservableObject {
             lastTimeValue = t
             currentTime = t
         }
-        if duration <= 0, let len = pos?.length, len > 0, !castCompatible { duration = len }
+        if duration <= 0, !isLive, let len = pos?.length, len > 0, !castCompatible { duration = len }
+        if isLive, castSawPlaying, castLiveStuck(at: pos?.at, state: st) { return }
         if castFromCache, castSawPlaying, await castRecoverIfDry(dev, at: pos?.at, state: st) { return }
 
         switch st {
@@ -1719,10 +1785,35 @@ final class PlaybackManager: NSObject, ObservableObject {
                 showToast("Trying again…")
                 startCast(at: currentTime)
             } else {
-                castFailed("\(dev.name) couldn't play this video. Plex may not be answering, or CarTV can't play this file.")
+                if isLive { Task { try? await DLNA.stop(dev) } }
+                castFailed(isLive ? "\(dev.name) couldn't play this channel. It may be off the air, or the provider is busy." : "\(dev.name) couldn't play this video. Plex may not be answering, or CarTV can't play this file.")
             }
         }
     }
+
+    /// Live TV on the screen: loading for 20 s, or a clock that did run and has stood still for 20 s, means it lost the
+    /// channel. Open it again (at live). Returns true when it did.
+    private func castLiveStuck(at: Double?, state st: String) -> Bool {
+        let now = Date()
+        if let at, abs(at - castLastAt) > 0.5 {
+            castLiveMoves += 1
+            castLastAt = at
+            castLastMove = now
+            if castLiveMoves > 10 { castRecoveries = 0 }
+        }
+        if st != "TRANSITIONING" { castLoadingSince = nil } else if castLoadingSince == nil { castLoadingSince = now }
+        let loading = castLoadingSince.map { now.timeIntervalSince($0) > 20 } ?? false
+        // Some screens give no clock for live channels: only judge one that has been running.
+        let frozen = st == "PLAYING" && castLiveMoves > 2 && now.timeIntervalSince(castLastMove) > 20
+        guard wantsPlay, loading || frozen, castRecoveries < 6 else { return false }
+        castRecoveries += 1
+        IceLog.info("CAST: Live TV \(loading ? "stuck loading" : "frozen") on the screen; opening it again (\(castRecoveries))")
+        castStartRetries = 0
+        startCast(at: 0)
+        return true
+    }
+    private var castLiveMoves = 0
+    private var castLoadingSince: Date?
 
     private var castSubtitlesKey: String?
 

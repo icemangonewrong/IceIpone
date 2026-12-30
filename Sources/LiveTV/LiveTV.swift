@@ -182,9 +182,10 @@ final class XtreamClient {
         return why + " [\(ns.domain) \(ns.code)]"
     }
 
-    func streamURL(_ ch: LiveChannel) -> URL? {
+    func streamURL(_ ch: LiveChannel, hls: Bool = false) -> URL? {
         // VLC plays the plain transport stream best; HLS if that's all the account allows.
-        let fmt = (formats.isEmpty || formats.contains("ts")) ? "ts" : (formats.contains("m3u8") ? "m3u8" : formats[0])
+        let plain = (formats.isEmpty || formats.contains("ts")) ? "ts" : (formats.contains("m3u8") ? "m3u8" : formats[0])
+        let fmt = hls && (formats.isEmpty || formats.contains("m3u8")) ? "m3u8" : plain
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         let u = user.addingPercentEncoding(withAllowedCharacters: allowed) ?? user
         let p = pass.addingPercentEncoding(withAllowedCharacters: allowed) ?? pass
@@ -514,7 +515,7 @@ final class LiveTV: ObservableObject {
         put("iptvRecent", Array(r.prefix(30)))
     }
 
-    func streamURL(_ ch: LiveChannel) -> URL? { client?.streamURL(ch) }
+    func streamURL(_ ch: LiveChannel, hls: Bool = false) -> URL? { client?.streamURL(ch, hls: hls) }
 
     // MARK: Guide
 
