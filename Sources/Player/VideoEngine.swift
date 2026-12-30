@@ -51,6 +51,7 @@ final class VideoEngine: NSObject {
     private var playedAt = Date()
     private var goodTime = 0.0                      // the spot when something last played
     private var paused = false
+    private var told: (Bool, Bool)?
     private var isLive = false
     #endif
 
@@ -69,6 +70,7 @@ final class VideoEngine: NSObject {
         // VLC 4's own timer keeps counting while the picture is frozen; read the real spot instead.
         player.timeChangeUpdateInterval = 86_400
         player.minimalTimePeriod = 200_000
+        NotificationCenter.default.addObserver(self, selector: #selector(leaving), name: UIApplication.willResignActiveNotification, object: nil)
         #else
         if startAt > 1 { options.append(":start-time=\(Int(startAt))") }
         let media = VLCMedia(url: url)
@@ -258,6 +260,7 @@ final class VideoEngine: NSObject {
         guard !closed else { return }
         state = s
         onState?(s)
+        if s == .playing { refreshPiP() }
     }
 
     #if VLC4
@@ -308,7 +311,17 @@ final class VideoEngine: NSObject {
     private func updateScreen() {
         guard let remote else { return }
         screen?.set(playing: remote.pipPlaying, time: remote.pipTime, length: remote.pipLength)
+        // iOS keeps the answer from the last time it asked. With an old "not playing" the small window doesn't open
+        // by itself when you leave Ice, so have it ask again whenever this changes.
+        let now = (remote.pipPlaying, remote.pipLength > 0)
+        if pip != nil, told == nil || told! != now {
+            told = now
+            pip?.invalidatePlaybackState()
+        }
     }
+
+    /// Ice is about to leave the screen: the last chance for iOS to hear that the video plays.
+    @objc private func leaving() { refreshPiP() }
 
     fileprivate func pipIsReady(_ c: VLCPictureInPictureWindowControlling) {
         guard !closed else { return }
@@ -316,6 +329,7 @@ final class VideoEngine: NSObject {
         c.stateChangeEventHandler = { [weak self] on in
             DispatchQueue.main.async { self?.onPiPChange?(on) }
         }
+        refreshPiP()
         onPiPReady?()
     }
     #endif

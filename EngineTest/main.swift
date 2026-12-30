@@ -66,28 +66,28 @@ final class App: UIResponder, UIApplicationDelegate {
     /// back at each GOBACK.
     @MainActor func home() async {
         say("PiP support \(AVPictureInPictureController.isPictureInPictureSupported())")
-        func leave(_ name: String) async {
+        func leave(_ name: String, opens: Bool = true) async {
             say("\(name): \(e!.pipStatus), time \(time)")
-            say("GOHOME"); await until(25) { UIApplication.shared.applicationState == .background }
+            say("GOHOME"); await until(90) { UIApplication.shared.applicationState == .background }
+            guard UIApplication.shared.applicationState == .background else { check("LEFT THE APP: \(name)", false); return }
             await until(8) { self.pipOn }
-            check("opens by itself: \(name)", pipOn, "state \(UIApplication.shared.applicationState.rawValue) \(e!.pipStatus)")
-            say("GOBACK"); await until(25) { UIApplication.shared.applicationState == .active }
-            await wait(3); e!.stopPiP(); await until(10) { !self.pipOn }; await wait(2)
+            check("\(opens ? "opens" : "stays closed"): \(name)", pipOn == opens, e!.pipStatus)
+            say("GOBACK"); await until(90) { UIApplication.shared.applicationState == .active }
+            await wait(3); if pipOn { e!.stopPiP(); await until(10) { !self.pipOn } }; await wait(2)
         }
-        open("a.mkv"); await until(40) { self.time > 4 && self.pipReady }
-        await leave("as it is")
-        e!.refreshPiP(); await wait(1)
-        await leave("after a refresh")
-        video.frame = window!.bounds
-        await wait(1); e!.seek(to: 5); await wait(2)
-        await leave("full screen")
-        // Like Ice: the small window isn't told anything until later; a new video, no refresh at all.
-        video.frame = CGRect(x: 0, y: 100, width: window!.bounds.width, height: window!.bounds.width * 9 / 16)
+        // Nothing here calls refreshPiP: the player layer has to keep iOS informed by itself.
+        open("b.mkv"); await until(40) { self.time > 4 && self.pipReady }
+        await leave("a video that just plays")
+        video.frame = window!.bounds; await wait(2)
+        await leave("full screen, second time")
+        remote.playing = false; e!.pause(); await wait(2)
+        await leave("paused", opens: false)
+        remote.playing = true; e!.play(); await wait(3)
+        await leave("playing again after a pause")
         remote.playing = false; pipReady = false
-        open("a.mkv"); remote.playing = true; await until(40) { self.time > 4 && self.pipReady }
-        await leave("was told 'paused' when it was set up")
-        e!.refreshPiP(); await wait(1)
-        await leave("the same, after a refresh")
+        open("b.mkv", start: 60); await until(40) { self.pipReady }
+        remote.playing = true; await until(40) { self.time > 62 }
+        await leave("next video, 'playing' came late")
         say("DONE fails \(fails)"); exit(0)
     }
 
